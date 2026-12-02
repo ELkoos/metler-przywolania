@@ -9,6 +9,7 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest-brygadzista.webmanifest">
 <meta name="theme-color" content="#1559c7">
+<link rel="stylesheet" href="/panel.css">
 <style>
 body{font-family:system-ui,Segoe UI,Arial,sans-serif;margin:0;padding:16px;background:#f4f5f7;color:#1d1d1f}
 h1{font-size:22px;margin:0 0 12px} h2{font-size:18px;margin:24px 0 8px} h3{font-size:15px;margin:14px 0 6px}
@@ -42,11 +43,8 @@ nav.tabs a.on{background:#1d1d1f;color:#fff}
 <div id="alerty"></div>
 
 <div class="tab on" id="tab-podglad">
-<h2>Teraz</h2>
-<div class="box" id="stan">Ładowanie…</div>
-
-<h2>Terminale</h2>
-<div class="box" id="terminale">Ładowanie…</div>
+<div id="tablica">Ładowanie…</div>
+<details class="box more"><summary>Szczegóły terminali (IP, wersja, bateria, ID)</summary><div id="terminale"></div></details>
 </div>
 
 <div class="tab" id="tab-raporty">
@@ -112,11 +110,11 @@ async function load(){
   if(!r.ok)throw new Error();
   const d=await r.json();
   document.getElementById('alerty').innerHTML=renderAlerts(d);
-  document.getElementById('stan').innerHTML=renderLive(d);
+  document.getElementById('tablica').innerHTML=renderBoard(d);
   document.getElementById('terminale').innerHTML=renderTerminals(d);
   sound(d.alerts.length>0);
   document.title=(d.alerts.length?'('+d.alerts.length+') ALERT – ':'')+'Panel brygadzisty';
- }catch(e){document.getElementById('stan').innerHTML='<span class="err">Brak połączenia z serwerem</span>';sound(false)}
+ }catch(e){document.getElementById('tablica').innerHTML='<span class="err">Brak połączenia z serwerem</span>';sound(false)}
 }
 load(); setInterval(load,3000);
 setInterval(()=>{if(document.getElementById('tab-raporty').classList.contains('on'))loadStats('/brygadzista')},60000);
