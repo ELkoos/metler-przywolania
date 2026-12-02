@@ -13,18 +13,6 @@ function renderAlerts(d){
   return h+'</div>';
 }
 
-function renderLive(d){
-  const tOn=d.tablets.filter(t=>t.online);
-  const termOn=d.terminals.filter(t=>t.online);
-  let h='<p>Tablety połączone: <b>'+tOn.length+'</b> · terminale połączone: <b>'+termOn.length+'</b> · zalogowani: <b>'+d.workers.length+'</b></p>';
-  h+='<table><tr><th>Pracownik</th><th>Status</th><th>Stół</th><th>Od</th></tr>';
-  for(const w of d.workers){
-    h+='<tr><td>'+esc(w.name)+(w.foreman?' <span class="tag">brygadzista</span>':'')+'</td><td><span class="st '+w.status+'">'+N[w.status]+'</span>'+(w.escalated?' <span class="tag red">alert</span>':'')+'</td><td>'+esc(w.station)+'</td><td>'+(w.since&&w.status!=='dostepny'?ago(d.now-w.since):'')+'</td></tr>'}
-  if(!d.workers.length)h+='<tr><td colspan="4">Nikt nie jest zalogowany.</td></tr>';
-  h+='</table>';
-  return h;
-}
-
 function renderTerminals(d){
   let h='<table><tr><th>Pracownik</th><th>Połączony</th><th>Adres IP</th><th>Wersja</th><th>Bateria</th><th>ID terminala</th></tr>';
   for(const t of d.terminals){

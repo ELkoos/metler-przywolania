@@ -404,6 +404,8 @@ func TestEscalation(t *testing.T) {
 	cookie = r.Cookies()[0]
 	if r := get("/brygadzista", ""); r.StatusCode != 200 {
 		t.Fatalf("brygadzista z sesja: %d", r.StatusCode)
+	} else if b, _ := io.ReadAll(r.Body); !strings.Contains(string(b), `id="tablica"`) || !strings.Contains(string(b), `href="/panel.css"`) {
+		t.Fatalf("brygadzista: brak podgladu na jednym ekranie")
 	}
 	if r := get("/brygadzista/raporty", ""); r.StatusCode != 303 || r.Header.Get("Location") != "/brygadzista#raporty" {
 		t.Fatalf("raporty brygadzisty: %d", r.StatusCode)
