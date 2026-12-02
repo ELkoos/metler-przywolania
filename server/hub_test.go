@@ -581,8 +581,14 @@ func TestReports(t *testing.T) {
 	if !strings.Contains(body, `href="/panel.css"`) || !strings.Contains(body, `data-tab="pracownicy"`) || !strings.Contains(body, `action="/admin#pracownicy"`) {
 		t.Fatalf("menu panelu: brak arkusza, zakladek albo powrotu na zakladke")
 	}
-	if code, body = get("/panel.css"); code != 200 || !strings.Contains(body, "nav.menu") {
+	if !strings.Contains(body, `id="tablica"`) || !strings.Contains(body, "renderBoard(d)") {
+		t.Fatalf("podglad na jednym ekranie: brak tablicy")
+	}
+	if code, body = get("/panel.css"); code != 200 || !strings.Contains(body, "nav.menu") || !strings.Contains(body, ".tiles") {
 		t.Fatalf("panel.css: %d", code)
+	}
+	if code, body = get("/panel.js"); code != 200 || !strings.Contains(body, "function renderBoard") {
+		t.Fatalf("panel.js: %d", code)
 	}
 }
 
