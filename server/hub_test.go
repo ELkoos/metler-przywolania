@@ -630,3 +630,91 @@ func TestIcons(t *testing.T) {
 		}
 	}
 }
+
+func TestBreak(t *testing.T) {
+	store, _, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Upsert("", "Anna Nowak", "", false)
+	id := store.Workers()[0].ID
+	hub := NewHub(store, NewCallLog(store.dir))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", wsHandler(hub, store))
+	adminRoutes(mux, hub, store)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	key := store.Config.DeviceKey
+
+	anna := dial(t, srv.URL, url.Values{"role": {"terminal"}, "key": {key}, "device": {"T1"}, "ver": {"1.4.0"}})
+	anna.send(map[string]any{"t": "login", "worker": id})
+	anna.wait("login_ok", nil)
+	if m := anna.wait("break", nil); m["at"].(float64) != 0 {
+		t.Fatalf("po zalogowaniu bez przerwy: %v", m)
+	}
+	nowy := dial(t, srv.URL, url.Values{"role": {"tablet"}, "key": {key}, "station": {"KONTR_01"}, "device": {"A"}, "ver": {"1.4.0"}})
+	nowy.wait("state", nil)
+	stary := dial(t, srv.URL, url.Values{"role": {"tablet"}, "key": {key}, "station": {"KONTR_02"}, "device": {"B"}, "ver": {"1.3.2"}})
+	stary.wait("state", nil)
+
+	// w trakcie niepotwierdzonego wezwania przerwy nie da się włączyć
+	nowy.send(map[string]any{"t": "call", "worker": id})
+	call := anna.wait("call", nil)
+	anna.send(map[string]any{"t": "break", "on": true})
+	anna.wait("break_err", nil)
+	anna.send(map[string]any{"t": "ack", "id": call["id"]})
+	nowy.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "idzie" })
+
+	// przerwa: nowy tablet widzi "przerwa", stary nie widzi osoby wcale
+	anna.send(map[string]any{"t": "break", "on": true})
+	anna.wait("break", func(m map[string]any) bool { return m["at"].(float64) > 0 })
+	nowy.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "przerwa" })
+	stary.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "" })
+	nowy.send(map[string]any{"t": "call", "worker": id})
+	if r := nowy.wait("call_result", nil); r["ok"] != false || !strings.Contains(r["reason"].(string), "przerwę od") {
+		t.Fatalf("wezwanie osoby na przerwie: %v", r)
+	}
+
+	// alert o długiej przerwie: domyślnie wyłączony, po włączeniu w panelu widoczny
+	if len(hub.BreakAlerts()) != 0 {
+		t.Fatal("alert o przerwie domyślnie powinien być wyłączony")
+	}
+	_ = store.SetBreakAlertMin(1)
+	hub.mu.Lock()
+	for _, s := range hub.sessions {
+		s.BreakAt = s.BreakAt.Add(-2 * time.Minute)
+	}
+	hub.expireLocked(time.Now())
+	hub.mu.Unlock()
+	if b := hub.BreakAlerts(); len(b) != 1 || b[0].Worker != "Anna Nowak" {
+		t.Fatalf("alert o długiej przerwie: %v", b)
+	}
+
+	// koniec przerwy
+	anna.send(map[string]any{"t": "break", "on": false})
+	anna.wait("break", func(m map[string]any) bool { return m["at"].(float64) == 0 })
+	stary.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "dostepny" })
+
+	// terminal wznawia przerwę po ponownym połączeniu (np. po auto-wylogowaniu)
+	anna.send(map[string]any{"t": "logout"})
+	anna.wait("logged_out", nil)
+	at := time.Now().Add(-5 * time.Minute).UnixMilli()
+	anna.send(map[string]any{"t": "login", "worker": id, "breakAt": at})
+	if m := anna.wait("break", nil); int64(m["at"].(float64)) != at {
+		t.Fatalf("wznowienie przerwy: %v", m)
+	}
+	nowy.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "przerwa" })
+
+	st := ComputeStats(store.dir, time.Now().Add(-time.Hour), time.Now().Add(time.Minute))
+	if len(st.Workers) != 1 || st.Workers[0].Breaks != 1 || st.Workers[0].BreakSec < 100 {
+		t.Fatalf("statystyki przerw: %+v", st.Workers)
+	}
+}
+
+func TestVersionAtLeast(t *testing.T) {
+	for v, want := range map[string]bool{"1.4.0": true, "1.4": true, "1.10.1": true, "2.0.0": true, "1.3.2": false, "": false, "dev": false} {
+		if versionAtLeast(v, 1, 4) != want {
+			t.Fatalf("%q", v)
+		}
+	}
+}

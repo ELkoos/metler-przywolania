@@ -109,6 +109,7 @@ class TabletActivity : Activity() {
                         (if (w.escalated) "\nBrygadzista powiadomiony" else "") else "Brak odp.: ${w.station}")
                 "idzie" -> C.BLUE_BG to (if (mine) "Idzie do Ciebie ✓" else "Idzie do: ${w.station}")
                 "brak_polaczenia" -> C.GREY_BG to "Terminal bez połączenia"
+                "przerwa" -> C.PURPLE_BG to "Przerwa od ${hhmm(w.since - AppState.serverTimeOffset)}"
                 else -> C.GREEN_BG to "Dostępny"
             }
             val box = LinearLayout(this).apply {
@@ -123,7 +124,7 @@ class TabletActivity : Activity() {
             }
             box.addView(text(w.name, 20f, true).apply { gravity = Gravity.CENTER })
             box.addView(text(line2, 15f, color = C.TEXT).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
-            if (!w.online && w.status != "brak_polaczenia") {
+            if (!w.online && w.status != "brak_polaczenia" && w.status != "przerwa") {
                 box.addView(text("terminal bez połączenia", 12f, color = C.MUTED).apply { gravity = Gravity.CENTER })
             }
             val params = GridLayout.LayoutParams().apply {
@@ -135,6 +136,10 @@ class TabletActivity : Activity() {
     }
 
     private fun onWorker(w: WorkerState) {
+        if (w.status == "przerwa") {
+            Toast.makeText(this, "${w.name} ma przerwę od ${hhmm(w.since - AppState.serverTimeOffset)}", Toast.LENGTH_LONG).show()
+            return
+        }
         val mine = w.station == prefs.station
         if (mine && (w.status == "wezwany" || w.status == "brak_odpowiedzi")) {
             AlertDialog.Builder(this)

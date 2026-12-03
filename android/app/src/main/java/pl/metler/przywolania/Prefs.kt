@@ -26,6 +26,10 @@ class Prefs(private val ctx: Context) {
     var workerPin: String
         get() = p.getString("workerPin", "") ?: ""
         set(v) = p.edit().putString("workerPin", v).apply()
+    /** Terminal: początek trwającej przerwy (czas serwera, ms), 0 = brak przerwy. */
+    var breakAt: Long
+        get() = p.getLong("breakAt", 0L)
+        set(v) = p.edit().putLong("breakAt", v).apply()
 
     val deviceId: String
         get() {

@@ -32,6 +32,8 @@ type Worker struct {
 type Config struct {
 	AdminPassword string `json:"adminPassword"`
 	DeviceKey     string `json:"deviceKey"`
+	// BreakAlertMin: alert w panelach, gdy przerwa trwa dłużej niż tyle minut (0 = wyłączony).
+	BreakAlertMin int `json:"breakAlertMin,omitempty"`
 }
 
 type Store struct {
@@ -393,4 +395,27 @@ func (s *Store) Stations() map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// BreakAlertMin zwraca próg alertu o długiej przerwie w minutach (0 = wyłączony).
+func (s *Store) BreakAlertMin() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Config.BreakAlertMin
+}
+
+// SetBreakAlertMin zapisuje próg alertu o długiej przerwie (0 = wyłączony).
+func (s *Store) SetBreakAlertMin(mins int) error {
+	if mins < 0 || mins > 600 {
+		return errors.New("Czas przerwy do alertu: od 1 do 600 minut")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.Config
+	cfg.BreakAlertMin = mins
+	if err := writeJSON(filepath.Join(s.dir, "config.json"), cfg); err != nil {
+		return err
+	}
+	s.Config = cfg
+	return nil
 }

@@ -126,6 +126,11 @@ Ponowne wejście w ustawienia: ikona ⚙ i klucz urządzeń.
   Osoby wezwanej przez inne stanowisko nie można przejąć, dopóki nie potwierdzi.
 - Terminal: ekran „PODEJDŹ DO: KONTR_12”, alarm na pełnej głośności i wibracja do naciśnięcia **IDĘ**.
   Niepotwierdzone wezwanie wygasa po 5 min.
+- Przerwa (aplikacja 1.4.0): na terminalu **Przerwa** / **Wracam z przerwy**. Kończy ją tylko pracownik
+  (albo wylogowanie). Osoby na przerwie nie można wezwać. Tablety 1.4.0 pokazują kafelek „Przerwa od GG:MM”,
+  starsze tablety po prostu nie pokazują tej osoby. Przerwa nie przepada po utracie Wi-Fi: terminal po
+  ponownym połączeniu sam ją wznawia. Opcjonalny alert o długiej przerwie (tylko panele WWW) włącza się
+  w panelu admina, zakładka Pracownicy → Przerwy; domyślnie wyłączony.
 
 ## Bezpieczeństwo
 
@@ -148,7 +153,7 @@ Ponowne wejście w ustawienia: ikona ⚙ i klucz urządzeń.
 
 ## Dziennik
 
-`dane/zdarzenia-RRRR-MM.csv` (separator `;`, otwiera się w Excelu): logowania, wezwania, potwierdzenia z czasem reakcji, anulowania.
+`dane/zdarzenia-RRRR-MM.csv` (separator `;`, otwiera się w Excelu): logowania, wezwania, potwierdzenia z czasem reakcji, anulowania, przerwy (`przerwa_start`, `przerwa_koniec` z czasem trwania, `przerwa_dluga`).
 
 ## Rozwój
 
