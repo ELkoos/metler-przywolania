@@ -25,6 +25,8 @@ object C {
     val RED = Color.parseColor("#C92A2A")
     val RED_BG = Color.parseColor("#FFC9C9")
     val BLUE_BG = Color.parseColor("#D0EBFF")
+    val PURPLE = Color.parseColor("#6741D9")
+    val PURPLE_BG = Color.parseColor("#E5DBFF")
     val TEXT = Color.parseColor("#1D1D1F")
     val MUTED = Color.parseColor("#6C757D")
 }
@@ -56,6 +58,9 @@ fun Context.vbox(pad: Int = 16) = LinearLayout(this).apply {
 
 fun lp(w: Int = LinearLayout.LayoutParams.MATCH_PARENT, h: Int = LinearLayout.LayoutParams.WRAP_CONTENT, top: Int = 0) =
     LinearLayout.LayoutParams(w, h).apply { topMargin = top }
+
+/** Godzina "HH:mm" z czasu w ms. */
+fun hhmm(ms: Long): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT).format(java.util.Date(ms))
 
 fun View.gone(g: Boolean) { visibility = if (g) View.GONE else View.VISIBLE }
 

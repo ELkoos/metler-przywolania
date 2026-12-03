@@ -47,6 +47,11 @@ type Session struct {
 	LoginAt      time.Time
 	DisconnectAt time.Time
 	Call         *Call
+	// BreakAt: początek przerwy (zero = pracownik nie ma przerwy). Zgłasza i kończy
+	// tylko pracownik na terminalu.
+	BreakAt time.Time
+	// BreakAlerted: zapisano w dzienniku, że przerwa przekroczyła próg alertu
+	BreakAlerted bool
 }
 
 var (
@@ -91,10 +96,15 @@ func (h *Hub) expireLocked(now time.Time) bool {
 	changed := false
 	for id, s := range h.sessions {
 		if s.Client == nil && !s.DisconnectAt.IsZero() && now.Sub(s.DisconnectAt) > offlineGrace {
+			h.endBreakLocked(id, s, " (auto_wylogowanie)")
 			h.calls.Write("auto_wylogowanie", id, h.store.WorkerName(id), "", "brak połączenia")
 			delete(h.sessions, id)
 			changed = true
 			continue
+		}
+		if lim := h.store.BreakAlertMin(); lim > 0 && !s.BreakAt.IsZero() && !s.BreakAlerted && now.Sub(s.BreakAt) > time.Duration(lim)*time.Minute {
+			s.BreakAlerted = true
+			h.calls.Write("przerwa_dluga", id, h.store.WorkerName(id), "", fmt.Sprintf("ponad %d min", lim))
 		}
 		if c := s.Call; c != nil {
 			if c.AckAt.IsZero() {
@@ -128,7 +138,7 @@ func (h *Hub) sendTo(c *Client, msg any) {
 type WorkerState struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
-	Status  string `json:"status"` // dostepny | brak_polaczenia | wezwany | brak_odpowiedzi | idzie
+	Status  string `json:"status"` // dostepny | brak_polaczenia | wezwany | brak_odpowiedzi | idzie | przerwa
 	Station string `json:"station,omitempty"`
 	Since   int64  `json:"since,omitempty"` // unix ms
 	Online  bool   `json:"online"`          // terminal ma połączenie
@@ -145,6 +155,10 @@ func (h *Hub) stateLocked() []WorkerState {
 		if s.Client == nil {
 			ws.Status = "brak_polaczenia"
 			ws.Since = s.DisconnectAt.UnixMilli()
+		}
+		if !s.BreakAt.IsZero() {
+			ws.Status = "przerwa"
+			ws.Since = s.BreakAt.UnixMilli()
 		}
 		if c := s.Call; c != nil {
 			ws.Station = c.Station
@@ -168,12 +182,71 @@ func (h *Hub) stateLocked() []WorkerState {
 
 func (h *Hub) broadcastStateLocked() {
 	h.syncAlertsLocked()
-	msg := map[string]any{"t": "state", "workers": h.stateLocked(), "now": time.Now().UnixMilli()}
+	all := h.stateLocked()
+	now := time.Now().UnixMilli()
+	msg := map[string]any{"t": "state", "workers": all, "now": now}
+	var old map[string]any // dla tabletów bez obsługi przerwy (lazy)
 	for c := range h.clients {
-		if c.Role == "tablet" {
+		if c.Role != "tablet" {
+			continue
+		}
+		if tabletKnowsBreak(c) {
 			c.Send(msg)
+			continue
+		}
+		if old == nil {
+			old = map[string]any{"t": "state", "workers": withoutBreaks(all), "now": now}
+		}
+		c.Send(old)
+	}
+}
+
+// tabletKnowsBreak: aplikacja tabletu od 1.4.0 pokazuje status "przerwa". Starsza
+// pokazałaby nieznany status jako "Dostępny", więc nie dostaje osób na przerwie.
+func tabletKnowsBreak(c *Client) bool { return versionAtLeast(c.Version, 1, 4) }
+
+func withoutBreaks(list []WorkerState) []WorkerState {
+	out := make([]WorkerState, 0, len(list))
+	for _, w := range list {
+		if w.Status != "przerwa" {
+			out = append(out, w)
 		}
 	}
+	return out
+}
+
+// versionAtLeast porównuje wersję aplikacji "X.Y[.Z]" z X.Y; pusta lub błędna = stara.
+func versionAtLeast(v string, major, minor int) bool {
+	var a, b int
+	if n, _ := fmt.Sscanf(v, "%d.%d", &a, &b); n < 2 {
+		return false
+	}
+	return a > major || (a == major && b >= minor)
+}
+
+// startBreakLocked / endBreakLocked: początek i koniec przerwy z zapisem w dzienniku.
+func (h *Hub) startBreakLocked(id string, s *Session, at time.Time, info string) {
+	s.BreakAt = at
+	s.BreakAlerted = false
+	h.calls.Write("przerwa_start", id, h.store.WorkerName(id), "", info)
+}
+
+func (h *Hub) endBreakLocked(id string, s *Session, info string) {
+	if s.BreakAt.IsZero() {
+		return
+	}
+	secs := time.Since(s.BreakAt).Seconds()
+	h.calls.Write("przerwa_koniec", id, h.store.WorkerName(id), "", fmt.Sprintf("%.0f s%s", secs, info))
+	s.BreakAt = time.Time{}
+	s.BreakAlerted = false
+}
+
+func (h *Hub) sendBreakLocked(s *Session) {
+	at := int64(0)
+	if !s.BreakAt.IsZero() {
+		at = s.BreakAt.UnixMilli()
+	}
+	h.sendTo(s.Client, map[string]any{"t": "break", "at": at})
 }
 
 // syncAlertsLocked porównuje wezwania z wysłanymi alertami: nowe eskalacje idą do
@@ -221,6 +294,30 @@ func alertMsg(a alertInfo) map[string]any {
 	return map[string]any{"t": "alert", "id": a.ID, "station": a.Station, "worker": a.Worker, "at": a.At}
 }
 
+type breakAlert struct {
+	Worker string `json:"worker"`
+	At     int64  `json:"at"` // początek przerwy, unix ms
+}
+
+// BreakAlerts: przerwy dłuższe niż próg z panelu admina (pusta lista, gdy wyłączony).
+// Tylko do paneli WWW – terminale brygadzistów nie dostają alarmu o przerwie.
+func (h *Hub) BreakAlerts() []breakAlert {
+	lim := h.store.BreakAlertMin()
+	out := []breakAlert{}
+	if lim <= 0 {
+		return out
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, s := range h.sessions {
+		if !s.BreakAt.IsZero() && time.Since(s.BreakAt) > time.Duration(lim)*time.Minute {
+			out = append(out, breakAlert{Worker: h.store.WorkerName(id), At: s.BreakAt.UnixMilli()})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At < out[j].At })
+	return out
+}
+
 // Alerts zwraca aktywne alerty (wezwania bez odpowiedzi po ackTimeout).
 func (h *Hub) Alerts() []alertInfo {
 	h.mu.Lock()
@@ -247,7 +344,11 @@ func (h *Hub) Register(c *Client) {
 	h.clients[c] = true
 	if c.Role == "tablet" {
 		c.Send(map[string]any{"t": "station", "name": c.Station, "device": c.Device})
-		c.Send(map[string]any{"t": "state", "workers": h.stateLocked(), "now": time.Now().UnixMilli()})
+		list := h.stateLocked()
+		if !tabletKnowsBreak(c) {
+			list = withoutBreaks(list)
+		}
+		c.Send(map[string]any{"t": "state", "workers": list, "now": time.Now().UnixMilli()})
 	} else {
 		c.Send(map[string]any{"t": "workers", "list": h.store.PublicWorkers()})
 	}
@@ -272,6 +373,7 @@ func (h *Hub) WorkersChanged() {
 	defer h.mu.Unlock()
 	for id, s := range h.sessions {
 		if !h.store.Exists(id) {
+			h.endBreakLocked(id, s, " (usunięty z listy)")
 			h.sendTo(s.Client, map[string]any{"t": "logged_out", "reason": "Pracownik usunięty z listy"})
 			delete(h.sessions, id)
 		}
@@ -292,6 +394,8 @@ type inMsg struct {
 	ID       string `json:"id"`
 	Battery  *int   `json:"battery"`
 	Charging bool   `json:"charging"`
+	On       bool   `json:"on"`      // "break": true = początek, false = koniec
+	BreakAt  int64  `json:"breakAt"` // "login": przerwa trwająca przed ponownym połączeniem (unix ms)
 }
 
 func (h *Hub) Handle(c *Client, raw []byte) {
@@ -346,6 +450,7 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 		pinLimiter.Success(wKey)
 		// ten terminal mógł mieć zalogowaną inną osobę
 		if oldID, old := h.sessionOf(c); old != nil && oldID != m.Worker {
+			h.endBreakLocked(oldID, old, " (inne logowanie)")
 			delete(h.sessions, oldID)
 		}
 		s := h.sessions[m.Worker]
@@ -361,7 +466,16 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 		s.Client = c
 		s.TerminalID = c.Device
 		s.DisconnectAt = time.Time{}
+		// terminal pamięta przerwę: po auto-wylogowaniu (brak połączenia > 10 min) ją wznawia
+		if s.BreakAt.IsZero() && m.BreakAt > 0 && s.Call == nil {
+			at := time.UnixMilli(m.BreakAt)
+			if at.After(time.Now()) || time.Since(at) > 24*time.Hour {
+				at = time.Now()
+			}
+			h.startBreakLocked(m.Worker, s, at, "wznowiona po połączeniu")
+		}
 		c.Send(map[string]any{"t": "login_ok", "worker": map[string]string{"id": m.Worker, "name": h.store.WorkerName(m.Worker)}})
+		h.sendBreakLocked(s)
 		if s.Call != nil && s.Call.AckAt.IsZero() {
 			c.Send(map[string]any{"t": "call", "id": s.Call.ID, "station": s.Call.Station, "at": s.Call.At.UnixMilli()})
 		}
@@ -376,6 +490,7 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 		}
 	case "logout":
 		if id, s := h.sessionOf(c); s != nil {
+			h.endBreakLocked(id, s, " (wylogowanie)")
 			h.calls.Write("wylogowanie", id, h.store.WorkerName(id), "", c.Device)
 			delete(h.sessions, id)
 			c.Send(map[string]any{"t": "logged_out", "reason": ""})
@@ -388,6 +503,26 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 			h.calls.Write("potwierdzenie", id, h.store.WorkerName(id), s.Call.Station, fmt.Sprintf("%.0f s", secs))
 			h.broadcastStateLocked()
 		}
+	case "break":
+		id, s := h.sessionOf(c)
+		if s == nil {
+			return
+		}
+		if m.On {
+			if s.Call != nil && s.Call.AckAt.IsZero() {
+				c.Send(map[string]any{"t": "break_err", "reason": "Najpierw odpowiedz na wezwanie z " + s.Call.Station})
+				h.sendBreakLocked(s)
+				return
+			}
+			if s.BreakAt.IsZero() {
+				s.Call = nil // "idzie" po potwierdzeniu nie ma sensu w trakcie przerwy
+				h.startBreakLocked(id, s, time.Now(), "")
+			}
+		} else {
+			h.endBreakLocked(id, s, "")
+		}
+		h.sendBreakLocked(s)
+		h.broadcastStateLocked()
 	case "alert_ack":
 		// brygadzista przyjął alert do wiadomości (wezwanie nadal czeka na pracownika)
 		if id, s := h.sessionOf(c); s != nil {
@@ -408,6 +543,10 @@ func (h *Hub) handleTablet(c *Client, m inMsg) {
 		s := h.sessions[m.Worker]
 		if s == nil {
 			c.Send(map[string]any{"t": "call_result", "ok": false, "worker": m.Worker, "reason": "Pracownik nie jest zalogowany"})
+			return
+		}
+		if !s.BreakAt.IsZero() {
+			c.Send(map[string]any{"t": "call_result", "ok": false, "worker": m.Worker, "reason": h.store.WorkerName(m.Worker) + " ma przerwę od " + s.BreakAt.Format("15:04")})
 			return
 		}
 		if s.Call != nil && s.Call.AckAt.IsZero() && s.Call.Station != c.Station {

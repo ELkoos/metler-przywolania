@@ -21,6 +21,8 @@ type StatRow struct {
 	Expired   int     `json:"expired"`   // wygasłe bez odpowiedzi
 	Cancelled int     `json:"cancelled"` // anulowane z tabletu
 	Escalated int     `json:"escalated"` // alerty do brygadzistów
+	Breaks    int     `json:"breaks"`    // zakończone przerwy
+	BreakSec  float64 `json:"breakSec"`  // łączny czas zakończonych przerw
 	AvgSec    float64 `json:"avgSec"`
 	MedianSec float64 `json:"medianSec"`
 	MaxSec    float64 `json:"maxSec"`
@@ -50,6 +52,11 @@ func (r *StatRow) add(event string, secs float64, hasSecs bool) {
 		r.Cancelled++
 	case "eskalacja":
 		r.Escalated++
+	case "przerwa_koniec":
+		r.Breaks++
+		if hasSecs {
+			r.BreakSec += secs
+		}
 	}
 }
 
@@ -104,13 +111,16 @@ func ComputeStats(dir string, from, to time.Time) Stats {
 			}
 			event, name, station := rec[1], rec[3], rec[4]
 			secs, hasSecs := 0.0, false
-			if event == "potwierdzenie" {
-				if v, err := strconv.ParseFloat(strings.TrimSpace(strings.TrimSuffix(rec[5], "s")), 64); err == nil {
-					secs, hasSecs = v, true
+			if event == "potwierdzenie" || event == "przerwa_koniec" {
+				// "12 s" albo "754 s (wylogowanie)"
+				if f := strings.Fields(rec[5]); len(f) > 0 {
+					if v, err := strconv.ParseFloat(strings.TrimSuffix(f[0], "s"), 64); err == nil {
+						secs, hasSecs = v, true
+					}
 				}
 			}
 			switch event {
-			case "wezwanie", "potwierdzenie", "wygasle", "anulowanie", "eskalacja":
+			case "wezwanie", "potwierdzenie", "wygasle", "anulowanie", "eskalacja", "przerwa_koniec":
 			default:
 				continue
 			}

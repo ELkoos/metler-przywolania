@@ -55,6 +55,7 @@ class LinkService : Service() {
         instance = this
         prefs = Prefs(this)
         prefs.seedDefaults() // np. po aktualizacji APK uruchomionej przez MDM, zanim ktoś otworzy aplikację
+        AppState.breakAt = prefs.breakAt // przerwa widoczna od razu, także bez połączenia
         alarm = Alarm(this)
         createChannels()
         handler.postDelayed(batteryTick, 5 * 60_000L)
@@ -124,7 +125,8 @@ class LinkService : Service() {
                 updateStatusNotification()
                 handler.post { sendBattery() }
                 if (prefs.mode == Prefs.MODE_TERMINAL && prefs.workerId.isNotEmpty()) {
-                    send(JSONObject().put("t", "login").put("worker", prefs.workerId).put("pin", prefs.workerPin))
+                    // breakAt: serwer wznawia przerwę, jeśli w międzyczasie wylogował (brak połączenia > 10 min)
+                    send(JSONObject().put("t", "login").put("worker", prefs.workerId).put("pin", prefs.workerPin).put("breakAt", prefs.breakAt))
                 }
             }
 
@@ -190,13 +192,20 @@ class LinkService : Service() {
                 acquireLocks()
                 updateStatusNotification()
             }
+            "break" -> {
+                val at = m.optLong("at")
+                prefs.breakAt = at
+                AppState.update { breakAt = at }
+            }
+            "break_err" -> AppState.update { toast = m.optString("reason") }
             "login_err" -> {
-                prefs.workerId = ""; prefs.workerPin = ""
+                prefs.workerId = ""; prefs.workerPin = ""; prefs.breakAt = 0
                 AppState.update { loggedInName = ""; loginError = m.optString("reason") }
                 releaseLocks()
             }
             "logged_out" -> {
-                prefs.workerId = ""; prefs.workerPin = ""
+                prefs.workerId = ""; prefs.workerPin = ""; prefs.breakAt = 0
+                AppState.breakAt = 0
                 stopCall()
                 clearGoing()
                 clearAlerts()

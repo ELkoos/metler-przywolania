@@ -3,6 +3,7 @@ package pl.metler.przywolania
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -69,11 +70,30 @@ class TerminalActivity : Activity() {
         if (AppState.loggedInName.isNotEmpty()) {
             body.addView(text("Zalogowany", 16f, color = C.MUTED), lp(top = dp(16)))
             body.addView(text(AppState.loggedInName, 28f, true))
-            body.addView(text("Wezwania ze stanowisk pakowania pojawią się na tym terminalu z dźwiękiem i wibracją.", 15f, color = C.MUTED), lp(top = dp(8)))
+            if (AppState.breakAt > 0) {
+                body.addView(text("PRZERWA\nod ${hhmm(AppState.breakAt)}", 30f, true, Color.WHITE).apply {
+                    gravity = Gravity.CENTER
+                    background = rounded(C.PURPLE, dp(10).toFloat())
+                    setPadding(dp(12), dp(24), dp(12), dp(24))
+                }, lp(top = dp(12)))
+                body.addView(text("Stoły widzą, że masz przerwę, i nie mogą Cię wezwać.", 15f, color = C.MUTED), lp(top = dp(8)))
+                body.addView(bigButton("Wracam z przerwy", C.GREEN) {
+                    if (!LinkService.send(JSONObject().put("t", "break").put("on", false))) {
+                        Toast.makeText(this, "Brak połączenia z serwerem", Toast.LENGTH_LONG).show()
+                    }
+                }, lp(top = dp(16)))
+            } else {
+                body.addView(text("Wezwania ze stanowisk pakowania pojawią się na tym terminalu z dźwiękiem i wibracją.", 15f, color = C.MUTED), lp(top = dp(8)))
+                body.addView(bigButton("Przerwa", C.PURPLE) {
+                    if (!LinkService.send(JSONObject().put("t", "break").put("on", true))) {
+                        Toast.makeText(this, "Brak połączenia z serwerem", Toast.LENGTH_LONG).show()
+                    }
+                }, lp(top = dp(24)))
+            }
             body.addView(bigButton("Wyloguj", C.NAVY) {
                 LinkService.send(JSONObject().put("t", "logout"))
-                prefs.workerId = ""; prefs.workerPin = ""
-                AppState.update { loggedInName = "" }
+                prefs.workerId = ""; prefs.workerPin = ""; prefs.breakAt = 0
+                AppState.update { loggedInName = ""; breakAt = 0 }
             }, lp(top = dp(32)))
             return
         }

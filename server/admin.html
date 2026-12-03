@@ -54,6 +54,17 @@
 </tr>
 </table>
 </div>
+
+<h2>Przerwy</h2>
+<div class="box">
+<form method="post" action="/admin#pracownicy" class="inline">
+<input type="hidden" name="action" value="break_alert">
+<label><input type="checkbox" name="on" value="1"{{if .BreakAlertMin}} checked{{end}}> Alert w panelu admina i brygadzisty, gdy przerwa trwa dłużej niż</label>
+<input name="mins" type="number" min="1" max="600" value="{{if .BreakAlertMin}}{{.BreakAlertMin}}{{else}}30{{end}}" style="width:80px"> min
+<button class="main">Zapisz</button>
+</form>
+<p class="hint" style="margin:8px 0 0">Przerwę włącza i kończy tylko pracownik na terminalu. Alert jest tylko w panelach WWW (bez alarmu na terminalach brygadzistów). Domyślnie wyłączony.</p>
+</div>
 </section>
 
 <section class="tab" id="tab-tablety">

@@ -23,6 +23,7 @@ object AppState {
     var tabletWorkers: List<WorkerState> = emptyList()   // tablet: zalogowani pracownicy
     var serverTimeOffset: Long = 0                       // serwer - lokalnie, ms
     var activeCall: CallInfo? = null                     // terminal: bieżące wezwanie
+    var breakAt: Long = 0                                // terminal: początek przerwy (czas serwera, ms), 0 = brak
     var alerts: List<AlertInfo> = emptyList()            // terminal brygadzisty: wezwania bez odpowiedzi
     var goingTo: String = ""                             // terminal: stół, do którego pracownik idzie (po "IDĘ")
     var goingUntil: Long = 0                             // do kiedy pokazywać "Idziesz do" (czas lokalny, ms)
