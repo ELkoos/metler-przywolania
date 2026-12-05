@@ -1,0 +1,13 @@
+# Ustawienia pakietu dla stołów. Skopiuj jako ustawienia.conf i uzupełnij.
+# Plik z prawdziwymi wartościami NIE trafia do repozytorium.
+
+# Adres serwera przywołań (HTTPS, port 8443) – ten sam co w aplikacji
+SERWER="https://192.168.0.244:8443"
+# Klucz urządzeń z panelu /admin → Tablety i stoły → Ustawienia urządzeń
+KLUCZ=""
+# Użytkownik Ubuntu, na którym działa Waydroid (autologowanie)
+UZYTKOWNIK="metler"
+# Skąd wolno łączyć się po SSH (adres albo podsieć)
+SSH_Z="192.168.0.0/23"
+# Opcjonalnie: aktualizacje tylko w tych godzinach, np. "5-6". Puste = o każdej porze.
+GODZINY=""

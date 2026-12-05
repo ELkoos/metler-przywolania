@@ -1,0 +1,66 @@
+#!/bin/bash
+# Przywołania – aktualizacja aplikacji na stole (Ubuntu + Waydroid).
+# Uruchamiany co 10 min przez timer użytkownika (przywolania-aktualizuj.timer).
+# Tylko pobiera z serwera na NAS (stół -> NAS), nie otwiera żadnych portów.
+# Ustawienia: /etc/przywolania/stol.conf
+set -u
+CONF=/etc/przywolania/stol.conf
+CERT=/etc/przywolania/serwer.crt
+PKG=pl.metler.przywolania
+STAN="${XDG_STATE_HOME:-$HOME/.local/state}/przywolania"
+mkdir -p "$STAN"
+exec 9>"$STAN/blokada"
+flock -n 9 || exit 0
+
+log() { echo "przywolania-aktualizuj: $*"; }
+
+# shellcheck source=/dev/null
+. "$CONF" || { log "brak $CONF"; exit 1; }
+: "${SERWER:?brak SERWER w $CONF}" "${KLUCZ:?brak KLUCZ w $CONF}"
+
+if ! waydroid status 2>/dev/null | grep -q '^Session:[[:space:]]*RUNNING'; then
+	log "sesja Waydroid nie działa – pomijam"
+	exit 0
+fi
+
+# Usypianie kontenera Waydroid wyłączone (zamrażanie zrywało sieć przy przełączaniu okien).
+# Działa po ponownym uruchomieniu sesji Waydroid (np. restart komputera).
+if [ "$(waydroid prop get persist.waydroid.suspend 2>/dev/null | tail -n1)" != "false" ]; then
+	waydroid prop set persist.waydroid.suspend false && log "ustawiono persist.waydroid.suspend=false (zadziała po restarcie sesji)"
+fi
+
+# Opcjonalne okno godzin aktualizacji, np. GODZINY="5-6" (od 5:00 do 6:59). Puste = zawsze.
+if [ -n "${GODZINY:-}" ]; then
+	h=$((10#$(date +%H)))
+	godz_od=${GODZINY%-*}; godz_do=${GODZINY#*-}
+	if [ "$h" -lt "$godz_od" ] || [ "$h" -gt "$godz_do" ]; then exit 0; fi
+fi
+
+pobierz() { wget -q --timeout=20 --tries=2 --ca-certificate="$CERT" --header="X-Klucz: $KLUCZ" -O "$2" "$SERWER$1"; }
+
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+if ! pobierz /aplikacja/wersja "$tmp/wersja"; then
+	log "nie udało się pobrać wersji z $SERWER (sieć, certyfikat albo brak APK na serwerze)"
+	exit 1
+fi
+read -r nowa suma < "$tmp/wersja"
+case "$nowa" in ''|*[!0-9]*) log "zła odpowiedź serwera: $(head -c 80 "$tmp/wersja")"; exit 1;; esac
+obecna=$(cat "$STAN/zainstalowana" 2>/dev/null || echo 0)
+[ "$nowa" -le "$obecna" ] && exit 0
+
+log "nowa wersja $nowa (zainstalowana: $obecna) – pobieram"
+pobierz /aplikacja/przywolania.apk "$tmp/przywolania.apk" || { log "nie udało się pobrać APK"; exit 1; }
+if [ "$(sha256sum "$tmp/przywolania.apk" | cut -d' ' -f1)" != "$suma" ]; then
+	log "suma kontrolna APK się nie zgadza – nie instaluję"
+	exit 1
+fi
+if ! waydroid app install "$tmp/przywolania.apk"; then
+	log "waydroid app install zwrócił błąd"
+	exit 1
+fi
+echo "$nowa" > "$STAN/zainstalowana"
+log "zainstalowano wersję $nowa"
+# Okno aplikacji zamyka się przy aktualizacji; usługa w tle wraca sama (MY_PACKAGE_REPLACED).
+sleep 5
+waydroid app launch "$PKG" >/dev/null 2>&1 || true

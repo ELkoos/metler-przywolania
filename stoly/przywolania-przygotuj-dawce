@@ -1,0 +1,18 @@
+#!/bin/bash
+# Przygotowanie komputera-dawcy przed zrobieniem obrazu Clonezillą.
+# Po tym skrypcie WYŁĄCZ komputer (nie uruchamiaj ponownie) i rób obraz.
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "Uruchom przez sudo"; exit 1; }
+. /etc/przywolania/stol.conf
+read -r -p "To wyczyści dane aplikacji Przywołania, klucze SSH tego komputera i machine-id. Dalej? [t/N] " a
+[ "$a" = "t" ] || [ "$a" = "T" ] || exit 1
+# aplikacja: nowe ID tabletu na każdym klonie (inaczej wszystkie klony mają to samo ID)
+waydroid shell pm clear pl.metler.przywolania || echo "UWAGA: pm clear się nie udał (czy sesja Waydroid działa?) – wyczyść dane aplikacji ręcznie: Ustawienia Androida → Aplikacje → Przywołania → Wyczyść dane"
+rm -f "/home/$UZYTKOWNIK/.local/state/przywolania/zainstalowana"
+rm -f /etc/ssh/ssh_host_*
+truncate -s 0 /etc/machine-id
+rm -f /var/lib/dbus/machine-id
+hostnamectl set-hostname kontr-dawca
+sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\tkontr-dawca/" /etc/hosts
+touch /etc/przywolania/pierwszy-start
+echo "Gotowe. Teraz: sudo poweroff, potem obraz Clonezillą. NIE uruchamiaj ponownie przed zrobieniem obrazu."

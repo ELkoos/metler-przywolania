@@ -1,0 +1,12 @@
+[Unit]
+Description=Przywołania: pierwszy start klonu (nowe klucze SSH, tymczasowa nazwa)
+ConditionPathExists=/etc/przywolania/pierwszy-start
+Before=ssh.service ssh.socket
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/przywolania-pierwszy-start
+
+[Install]
+WantedBy=multi-user.target
