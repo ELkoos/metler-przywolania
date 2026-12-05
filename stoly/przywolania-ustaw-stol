@@ -1,0 +1,17 @@
+#!/bin/bash
+# Ustawia nazwę komputera przy stole: KONTR_A -> kontr-a, KONTR_7 -> kontr-7.
+# (W nazwie komputera nie może być znaku "_".) Użycie: sudo przywolania-ustaw-stol A
+set -eu
+[ "$(id -u)" -eq 0 ] || { echo "Uruchom przez sudo"; exit 1; }
+s=${1:-}
+if [ -z "$s" ]; then read -r -p "Stół (litera A–Z albo numer, np. A, 7, KONTR_C): " s; fi
+s=$(echo "$s" | tr '[:lower:]' '[:upper:]'); s=${s#KONTR_}; s=${s#KONTR-}
+if ! [[ "$s" =~ ^[A-Z]$ || "$s" =~ ^[0-9]{1,2}$ ]]; then echo "Zły stół: $s (oczekiwane A–Z albo numer)"; exit 1; fi
+n="kontr-$(echo "$s" | tr '[:upper:]' '[:lower:]')"
+hostnamectl set-hostname "$n"
+if grep -q '^127\.0\.1\.1' /etc/hosts; then
+	sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$n/" /etc/hosts
+else
+	printf '127.0.1.1\t%s\n' "$n" >> /etc/hosts
+fi
+echo "Nazwa komputera: $n. W panelu /admin przypisz temu tabletowi stół KONTR_$s."

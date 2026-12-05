@@ -1,0 +1,10 @@
+#!/bin/bash
+# Pierwszy start komputera odtworzonego z obrazu dawcy (Clonezilla).
+# /etc/machine-id generuje systemd sam (dawca ma pusty plik).
+set -eu
+ssh-keygen -A
+id=$(head -c 4 /etc/machine-id 2>/dev/null || echo 0000)
+hostnamectl set-hostname "kontr-nowy-$id"
+sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\tkontr-nowy-$id/" /etc/hosts
+rm -f /etc/przywolania/pierwszy-start
+echo "przywolania: klon gotowy, ustaw stół: sudo przywolania-ustaw-stol <litera lub numer>"

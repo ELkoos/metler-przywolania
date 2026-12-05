@@ -718,3 +718,48 @@ func TestVersionAtLeast(t *testing.T) {
 		}
 	}
 }
+
+func TestAppDownload(t *testing.T) {
+	dir := t.TempDir()
+	store, _, err := OpenStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	appRoutes(mux, store, dir)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	get := func(path, key string) (int, string) {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		if key != "" {
+			req.Header.Set("X-Klucz", key)
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b)
+	}
+	key := store.Config.DeviceKey
+	if c, _ := get("/aplikacja/wersja", ""); c != 401 {
+		t.Fatalf("bez klucza: %d", c)
+	}
+	if c, _ := get("/aplikacja/przywolania.apk", "zly"); c != 401 {
+		t.Fatalf("zly klucz: %d", c)
+	}
+	if c, _ := get("/aplikacja/wersja", key); c != 404 {
+		t.Fatalf("bez APK: %d", c)
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "aplikacja"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "aplikacja", "przywolania.apk"), []byte("APK"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "aplikacja", "wersja.txt"), []byte("14\r\n"), 0o644)
+	// sha256("APK")
+	if c, b := get("/aplikacja/wersja", key); c != 200 || b != "14 10afe906c21b884d05e639938df0779bf1bb5c0c68bcf34b1c2c1fc84e65bc85\n" {
+		t.Fatalf("wersja: %d %q", c, b)
+	}
+	if c, b := get("/aplikacja/przywolania.apk", key); c != 200 || b != "APK" {
+		t.Fatalf("apk: %d %q", c, b)
+	}
+}

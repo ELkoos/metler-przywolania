@@ -1,0 +1,10 @@
+[Unit]
+Description=Przywołania: aktualizacja aplikacji co 10 minut
+
+[Timer]
+OnStartupSec=3min
+OnUnitActiveSec=10min
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Przywołania: sprawdzenie i instalacja nowej wersji aplikacji (Waydroid)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/przywolania-aktualizuj

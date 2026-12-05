@@ -65,6 +65,7 @@ func runServer(ctx context.Context) error {
 	})
 	adminRoutes(mux, hub, store)
 	iconRoutes(mux)
+	appRoutes(mux, store, dir)
 	allowSpec := *flagAllow
 	if allowSpec == "" {
 		allowSpec = os.Getenv("PRZYW_ALLOW")
