@@ -1,12 +1,12 @@
 #!/bin/bash
 # Przywołania – jednorazowa konfiguracja komputera przy stole (z pendrive'a).
-# Użycie (w folderze pakietu): sudo ./instaluj.sh A      (A–Z albo numer stołu)
+# Użycie (w folderze pakietu): sudo bash instaluj.sh A      (A–Z albo numer stołu)
 # Robi: nazwa komputera kontr-x, SSH tylko na klucz z ograniczeniem adresów (ufw),
 # automatyczne aktualizacje aplikacji z serwera na NAS, wyłączenie usypiania Waydroid,
 # przygotowanie pod obraz Clonezilli. Można uruchomić ponownie – nic się nie zdubluje.
 set -euo pipefail
 cd "$(dirname "$0")"
-[ "$(id -u)" -eq 0 ] || { echo "Uruchom przez sudo: sudo ./instaluj.sh <stół>"; exit 1; }
+[ "$(id -u)" -eq 0 ] || { echo "Uruchom przez sudo: sudo bash instaluj.sh <stół>"; exit 1; }
 for f in ustawienia.conf serwer.crt klucz-ssh.pub przywolania-aktualizuj przywolania-ustaw-stol przywolania-przygotuj-dawce przywolania-pierwszy-start przywolania-aktualizuj.service przywolania-aktualizuj.timer przywolania-pierwszy-start.service; do
 	[ -f "$f" ] || { echo "Brak pliku $f w pakiecie"; exit 1; }
 done

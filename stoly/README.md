@@ -6,7 +6,7 @@ Plików z prawdziwymi wartościami nie trzymamy w repozytorium.
 
 | Plik | Co robi |
 |---|---|
-| `instaluj.sh` | jednorazowo na stole: `sudo ./instaluj.sh A` – nazwa `kontr-a`, SSH tylko na klucz, ufw, timer aktualizacji |
+| `instaluj.sh` | jednorazowo na stole: `sudo bash instaluj.sh A` – nazwa `kontr-a`, SSH tylko na klucz, ufw, timer aktualizacji |
 | `przywolania-aktualizuj` | co 10 min (timer użytkownika): pyta serwer o wersję, pobiera APK, sprawdza sumę, `waydroid app install`, otwiera aplikację; pilnuje `persist.waydroid.suspend=false` |
 | `przywolania-ustaw-stol` | zmiana nazwy komputera: `sudo przywolania-ustaw-stol 7` → `kontr-7` |
 | `przywolania-przygotuj-dawce` | przed obrazem Clonezillą: czyści dane aplikacji, klucze SSH, machine-id |
