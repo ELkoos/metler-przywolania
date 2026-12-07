@@ -27,6 +27,7 @@ object C {
     val BLUE_BG = Color.parseColor("#D0EBFF")
     val PURPLE = Color.parseColor("#6741D9")
     val PURPLE_BG = Color.parseColor("#E5DBFF")
+    val AMBER = Color.parseColor("#F59F00")
     val TEXT = Color.parseColor("#1D1D1F")
     val MUTED = Color.parseColor("#6C757D")
 }

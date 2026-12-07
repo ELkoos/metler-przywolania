@@ -44,6 +44,7 @@ class LinkService : Service() {
     private var stopping = false
     private var ringingStation: String? = null // stanowisko bieżącego wezwania (wątek główny)
     private val ackedAlerts = mutableSetOf<String>() // alerty przyjęte przez brygadzistę (bez ponownego dzwonienia)
+    private val silencedReqs = mutableSetOf<String>() // prośby wyciszone przez brygadzistę (dalej na liście)
     private val batteryTick = object : Runnable {
         override fun run() { sendBattery(); handler.postDelayed(this, 5 * 60_000L) }
     }
@@ -85,7 +86,7 @@ class LinkService : Service() {
         alarm.stop()
         releaseLocks()
         if (instance === this) instance = null
-        AppState.update { connected = false; activeCall = null; alerts = emptyList() }
+        AppState.update { connected = false; activeCall = null; alerts = emptyList(); tableCall = null; requests = emptyList() }
         super.onDestroy()
     }
 
@@ -209,13 +210,14 @@ class LinkService : Service() {
                 stopCall()
                 clearGoing()
                 clearAlerts()
+                clearRequests()
                 val r = m.optString("reason")
                 AppState.update { loggedInName = ""; if (r.isNotEmpty()) toast = r }
                 releaseLocks()
                 updateStatusNotification()
             }
             "call" -> {
-                val c = CallInfo(m.getString("id"), m.optString("station"), m.optLong("at"))
+                val c = CallInfo(m.getString("id"), m.optString("station"), m.optLong("at"), m.optString("reason"))
                 val prevStation = ringingStation
                 ringingStation = c.station
                 clearGoing()
@@ -262,6 +264,46 @@ class LinkService : Service() {
                 AppState.update { }
                 updateStatusNotification()
             }
+            "tcall" -> {
+                val tc = TableCallInfo(m.getString("id"), m.optString("from"), m.optString("reason"), m.optLong("at"))
+                val same = AppState.tableCall?.id == tc.id
+                AppState.tableCall = tc
+                AppState.update { tableCall = tc }
+                if (!same) startTableCall(tc)
+            }
+            "tcall_cancel" -> if (AppState.tableCall?.id == m.optString("id")) stopTableCall()
+            "reasons" -> {
+                val arr = m.optJSONArray("req")
+                val list = mutableListOf<String>()
+                if (arr != null) for (i in 0 until arr.length()) list.add(arr.optString(i))
+                AppState.update { requestReasons = list }
+            }
+            "req_state" -> {
+                val err = m.optString("error")
+                if (err.isNotEmpty()) { AppState.update { toast = err }; return }
+                val id = m.optString("id")
+                val r = if (id.isEmpty()) null else MyRequest(id, m.optString("reason"), m.optLong("at"), m.optString("takenBy"))
+                AppState.update { myRequest = r }
+            }
+            "req" -> {
+                val r = ReqInfo(m.getString("id"), m.optString("station"), m.optString("reason"), m.optLong("at"))
+                if (AppState.requests.any { it.id == r.id }) return
+                val list = AppState.requests + r
+                AppState.requests = list
+                AppState.update { requests = list }
+                if (r.id !in silencedReqs) startRequestSignal(r)
+            }
+            "req_cancel" -> {
+                val id = m.optString("id")
+                silencedReqs.remove(id)
+                if (AppState.requests.none { it.id == id }) return
+                val list = AppState.requests.filter { it.id != id }
+                AppState.requests = list
+                AppState.update { requests = list }
+                if (loudRequests().isEmpty()) nm().cancel(NOTIF_REQ)
+                if (AppState.alerts.isEmpty() && loudRequests().isEmpty()) stopAlertSignal()
+            }
+            "req_err" -> AppState.update { toast = m.optString("reason") }
             "call_result" -> {
                 val msg = if (!m.optBoolean("ok")) m.optString("reason") else m.optString("warning")
                 if (msg.isNotEmpty()) AppState.update { toast = msg }
@@ -279,8 +321,8 @@ class LinkService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, CH_CALL)
             .setSmallIcon(R.drawable.ic_notif)
-            .setContentTitle("PODEJDŹ DO STOLIKA")
-            .setContentText(c.station)
+            .setContentTitle("PODEJDŹ DO ${c.station}")
+            .setContentText(c.reason.ifEmpty { c.station })
             .setCategory(Notification.CATEGORY_ALARM)
             .setOngoing(true)
             .setFullScreenIntent(pi, true)
@@ -312,6 +354,67 @@ class LinkService : Service() {
         if (AppState.activeCall == null) try { startActivity(open) } catch (_: Exception) {}
     }
 
+    // ---------- wezwanie osoby przy stole (tablet) ----------
+
+    private fun startTableCall(tc: TableCallInfo) {
+        alarm.start()
+        val open = Intent(this, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(this, 5, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(this, CH_CALL)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("PODEJDŹ DO ${tc.from}")
+            .setContentText(tc.reason)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setOngoing(true)
+            .setFullScreenIntent(pi, true)
+            .setContentIntent(pi)
+            .build()
+        nm().notify(NOTIF_CALL, n)
+        try { startActivity(open) } catch (_: Exception) {}
+    }
+
+    private fun stopTableCall() {
+        alarm.stop()
+        nm().cancel(NOTIF_CALL)
+        AppState.tableCall = null
+        AppState.update { tableCall = null }
+    }
+
+    // ---------- prośby ze stołów (terminal brygadzisty) ----------
+
+    private fun loudRequests() = AppState.requests.filter { it.id !in silencedReqs }
+
+    private fun startRequestSignal(r: ReqInfo) {
+        if (AppState.activeCall == null) alarm.start()
+        val open = Intent(this, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(this, 6, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(this, CH_CALL)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("PROŚBA: ${r.station}")
+            .setContentText(r.reason)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setOngoing(true)
+            .setFullScreenIntent(pi, true)
+            .setContentIntent(pi)
+            .build()
+        nm().notify(NOTIF_REQ, n)
+        if (AppState.activeCall == null) try { startActivity(open) } catch (_: Exception) {}
+    }
+
+    /** Brygadzista przyjmuje prośbę: pierwszy wygrywa, serwer odwołuje ją u pozostałych. */
+    fun takeRequest(id: String) {
+        if (!send(JSONObject().put("t", "req_take").put("id", id))) {
+            AppState.update { toast = "Brak połączenia z serwerem" }
+        }
+    }
+
+    private fun clearRequests() {
+        silencedReqs.clear()
+        AppState.requests = emptyList()
+        AppState.update { requests = emptyList() }
+        nm().cancel(NOTIF_REQ)
+    }
+
     /** Brygadzista przyjął alerty do wiadomości: cisza, serwer zapisuje to w dzienniku. */
     fun ackAlerts() {
         for (a in AppState.alerts) {
@@ -320,6 +423,9 @@ class LinkService : Service() {
         }
         AppState.alerts = emptyList()
         AppState.update { alerts = emptyList() }
+        // prośby zostają na liście (ekran główny), tylko bez dźwięku
+        silencedReqs.addAll(AppState.requests.map { it.id })
+        nm().cancel(NOTIF_REQ)
         stopAlertSignal()
     }
 
@@ -341,14 +447,21 @@ class LinkService : Service() {
         nm().cancel(NOTIF_CALL)
         AppState.activeCall = null
         AppState.update { activeCall = null }
-        // brygadzista miał w trakcie własnego wezwania nieprzyjęty alert: teraz go pokazujemy
-        if (AppState.alerts.isNotEmpty()) {
+        // brygadzista miał w trakcie własnego wezwania nieprzyjęty alert albo prośbę: teraz je pokazujemy
+        if (AppState.alerts.isNotEmpty() || loudRequests().isNotEmpty()) {
             alarm.start()
             try { startActivity(Intent(this, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
         }
     }
 
     fun ack() {
+        val tc = AppState.tableCall
+        if (AppState.activeCall == null && tc != null) {
+            send(JSONObject().put("t", "tack").put("id", tc.id))
+            stopTableCall()
+            try { Toast.makeText(this, "Idziesz do ${tc.from}", Toast.LENGTH_LONG).show() } catch (_: Exception) {}
+            return
+        }
         val c = AppState.activeCall ?: run { alarm.stop(); nm().cancel(NOTIF_CALL); return }
         send(JSONObject().put("t", "ack").put("id", c.id))
         stopCall()
@@ -463,6 +576,7 @@ class LinkService : Service() {
         const val NOTIF_CALL = 2
         const val NOTIF_ALERT = 3
         const val NOTIF_GOING = 4
+        const val NOTIF_REQ = 5
         const val ACTION_RECONNECT = "reconnect"
         const val ACTION_ACK = "ack"
 

@@ -55,6 +55,11 @@ class TerminalActivity : Activity() {
         for (p in permIssues(terminal = true)) {
             body.addView(bigButton("⚠ Włącz: ${p.label}", C.ORANGE) { p.fix(this) }, lp(top = dp(8)))
         }
+        for (r in AppState.requests) {
+            body.addView(bigButton("Biorę: ${r.station} – ${r.reason}", C.AMBER, C.TEXT) {
+                LinkService.instance?.takeRequest(r.id)
+            }, lp(top = dp(8)))
+        }
         if (AppState.activeCall != null) {
             body.addView(bigButton("Wezwanie: ${AppState.activeCall?.station} – otwórz", C.ORANGE) {
                 startActivity(Intent(this, CallActivity::class.java))
