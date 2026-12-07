@@ -43,6 +43,8 @@ nav.tabs a.on{background:#1d1d1f;color:#fff}
 <div id="alerty"></div>
 
 <div class="tab on" id="tab-podglad">
+<div id="prosby"></div>
+<div id="wezwij"></div>
 <div id="tablica">Ładowanie…</div>
 <details class="box more"><summary>Szczegóły terminali (IP, wersja, bateria, ID)</summary><div id="terminale"></div></details>
 </div>
@@ -111,10 +113,77 @@ async function load(){
   const d=await r.json();
   document.getElementById('alerty').innerHTML=renderAlerts(d);
   document.getElementById('tablica').innerHTML=renderBoard(d);
+  renderMessages(d);
   document.getElementById('terminale').innerHTML=renderTerminals(d);
-  sound(d.alerts.length>0);
+  sound(d.alerts.length>0||(d.requests||[]).some(r=>!r.takenBy));
   document.title=(d.alerts.length?'('+d.alerts.length+') ALERT – ':'')+'Panel brygadzisty';
  }catch(e){document.getElementById('tablica').innerHTML='<span class="err">Brak połączenia z serwerem</span>';sound(false)}
+}
+// ---- wiadomości (1.5.0): prośby ze stołów i wezwania do siebie ----
+let sel={worker:'',station:'',reason:''}, last=null, busy=false;
+async function act(params){
+  if(busy)return;busy=true;
+  const res=document.getElementById('wyn');
+  try{
+    const r=await fetch('/brygadzista/akcja',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(params)});
+    const j=r.ok?await r.json():{ok:false,error:r.status===401?'Zaloguj się kontem brygadzisty':'Błąd serwera'};
+    if(res){res.className='res '+(j.ok?'ok':'bad');res.textContent=j.ok?(j.warning||'Wysłano'):j.error}
+    if(j.ok&&params.a==='wezwij'){sel={worker:'',station:'',reason:''}}
+  }catch(e){if(res){res.className='res bad';res.textContent='Brak połączenia z serwerem'}}
+  busy=false;load();
+}
+function renderMessages(d){
+  last=d;
+  const reqs=d.requests||[];
+  let h='';
+  if(reqs.length){
+    h+='<h2>Prośby ze stołów</h2>';
+    for(const r of reqs){
+      const at=Date.parse(r.at);
+      h+='<div class="req'+(r.takenBy?' taken':'')+'"><div class="grow"><b>Podejdź do '+esc(r.station)+' – '+esc(r.reason)+'</b>'+(r.typed?' <span class="tag">wpisane</span>':'')
+        +'<div class="out">'+(r.takenBy?'Przyjął: '+esc(r.takenBy)+' · '+hhmm(Date.parse(r.takenAt)):'czeka '+ago(d.now-at))+'</div></div>'
+        +(!r.takenBy&&d.me?'<button class="act" data-take="'+esc(r.id)+'">Biorę</button>':'')+'</div>';
+    }
+  }
+  document.getElementById('prosby').innerHTML=h;
+  document.querySelectorAll('[data-take]').forEach(b=>b.onclick=()=>act({a:'biore',id:b.dataset.take}));
+  renderCallBox(d);
+}
+function renderCallBox(d){
+  const el=document.getElementById('wezwij');
+  if(!d.me){el.innerHTML='';return}
+  // nie przerysowuj w trakcie pisania/klikania w obrębie 1 s po wyborze – zaznaczenie trzymamy w sel
+  const me=d.meName;
+  const workers=d.workers.filter(w=>w.id!==d.me);
+  const tabs=d.tablets.filter(t=>t.online&&t.station);
+  const mine=d.workers.filter(w=>w.station===me&&(w.status==='wezwany'||w.status==='brak_odpowiedzi'||w.status==='idzie'));
+  const myT=(d.tableCalls||[]).filter(t=>t.from===me);
+  let h='<div class="box"><h2 style="margin-top:0">Wezwij do siebie</h2><div class="msg"><div><h3>Pracownik z terminalem</h3><div class="pick">';
+  for(const w of workers){const off=w.status==='przerwa'||w.status==='brak_polaczenia';
+    h+='<button data-w="'+esc(w.id)+'" class="'+(sel.worker===w.id?'on':'')+'"'+(w.status==='przerwa'?' disabled title="Przerwa"':'')+'>'+esc(w.name)+(off?' ('+N[w.status]+')':'')+'</button>'}
+  if(!workers.length)h+='<span class="hint">Nikt nie jest zalogowany.</span>';
+  h+='</div><h3>albo osoba przy stole</h3><div class="pick">';
+  for(const t of tabs){h+='<button data-s="'+esc(t.station)+'" class="'+(sel.station===t.station?'on':'')+'">'+esc(t.station)+'</button>'}
+  if(!tabs.length)h+='<span class="hint">Żaden stół nie jest online.</span>';
+  h+='</div></div><div><h3>Powód</h3><div class="pick">';
+  for(const r of (d.callReasons||[])){h+='<button data-r="'+esc(r)+'" class="'+(sel.reason===r?'on':'')+'">'+esc(r)+'</button>'}
+  const who=sel.worker?(workers.find(w=>w.id===sel.worker)||{}).name:sel.station;
+  h+='</div><button class="act" id="wezwijBtn"'+((who&&sel.reason)?'':' disabled')+'>'+(who?'Wezwij: '+esc(who):'Wybierz osobę albo stół')+'</button><div id="wyn" class="res"></div></div></div>';
+  if(mine.length||myT.length){
+    h+='<h3>Twoje wezwania</h3>';
+    for(const w of mine)h+='<div class="out">'+esc(w.name)+': '+(w.status==='idzie'?'idzie do Ciebie ✓':N[w.status]+' '+ago(d.now-w.since)+' <button data-cw="'+esc(w.id)+'">Odwołaj</button>')+'</div>';
+    for(const t of myT)h+='<div class="out">'+esc(t.station)+': '+(t.ackAt?'idzie do Ciebie ✓':'wezwany '+ago(d.now-Date.parse(t.at))+' <button data-cs="'+esc(t.station)+'">Odwołaj</button>')+'</div>';
+  }
+  const prev=document.getElementById('wyn');const keep=prev?[prev.className,prev.textContent]:null;
+  el.innerHTML=h+'</div>';
+  if(keep){const n=document.getElementById('wyn');n.className=keep[0];n.textContent=keep[1]}
+  el.querySelectorAll('[data-w]').forEach(b=>b.onclick=()=>{sel.worker=b.dataset.w;sel.station='';renderCallBox(last)});
+  el.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{sel.station=b.dataset.s;sel.worker='';renderCallBox(last)});
+  el.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{sel.reason=b.dataset.r;renderCallBox(last)});
+  el.querySelectorAll('[data-cw]').forEach(b=>b.onclick=()=>act({a:'odwolaj',worker:b.dataset.cw}));
+  el.querySelectorAll('[data-cs]').forEach(b=>b.onclick=()=>act({a:'odwolaj',station:b.dataset.cs}));
+  const go=document.getElementById('wezwijBtn');
+  if(go)go.onclick=()=>act(sel.station?{a:'wezwij',station:sel.station,reason:sel.reason}:{a:'wezwij',worker:sel.worker,reason:sel.reason});
 }
 load(); setInterval(load,3000);
 setInterval(()=>{if(document.getElementById('tab-raporty').classList.contains('on'))loadStats('/brygadzista')},60000);

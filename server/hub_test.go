@@ -763,3 +763,168 @@ func TestAppDownload(t *testing.T) {
 		t.Fatalf("apk: %d %q", c, b)
 	}
 }
+
+func TestMessages(t *testing.T) {
+	store, _, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Upsert("", "Anna Nowak", "", false)
+	_ = store.Upsert("", "Jan Brygadzista", "1111", true)
+	_ = store.Upsert("", "Ola Brygadzista", "", true)
+	ids := map[string]string{}
+	for _, w := range store.Workers() {
+		ids[w.Name] = w.ID
+	}
+	hub := NewHub(store, NewCallLog(store.dir))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", wsHandler(hub, store))
+	adminRoutes(mux, hub, store)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	key := store.Config.DeviceKey
+	term := func(dev, worker, pin, ver string) *tc {
+		c := dial(t, srv.URL, url.Values{"role": {"terminal"}, "key": {key}, "device": {dev}, "ver": {ver}})
+		c.send(map[string]any{"t": "login", "worker": ids[worker], "pin": pin})
+		c.wait("login_ok", nil)
+		return c
+	}
+	anna := term("T1", "Anna Nowak", "", "1.4.0")
+	jan := term("T2", "Jan Brygadzista", "1111", "1.5.0")
+	ola := term("T3", "Ola Brygadzista", "", "1.5.0")
+	tab := dial(t, srv.URL, url.Values{"role": {"tablet"}, "key": {key}, "station": {"KONTR_C"}, "device": {"A"}, "ver": {"1.5.0"}})
+	tab.wait("reasons", func(m map[string]any) bool { return len(m["req"].([]any)) == 4 })
+	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+	old := dial(t, srv.URL, url.Values{"role": {"tablet"}, "key": {key}, "station": {"KONTR_D"}, "device": {"B"}, "ver": {"1.4.0"}})
+	old.wait("state", nil)
+
+	// panel: logowanie Jana
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequest("POST", srv.URL+"/brygadzista/logowanie", strings.NewReader(url.Values{"id": {ids["Jan Brygadzista"]}, "pin": {"1111"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", srv.URL)
+	resp, err := noRedirect.Do(req)
+	if err != nil || len(resp.Cookies()) != 1 {
+		t.Fatalf("logowanie: %v", err)
+	}
+	cookie := resp.Cookies()[0]
+	action := func(v url.Values, withCookie bool, origin string) (int, map[string]any) {
+		r, _ := http.NewRequest("POST", srv.URL+"/brygadzista/akcja", strings.NewReader(v.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if withCookie {
+			r.AddCookie(cookie)
+		}
+		res, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&m)
+		return res.StatusCode, m
+	}
+	// bez sesji i spoza panelu: odrzucone
+	if c, _ := action(url.Values{"a": {"wezwij"}}, false, srv.URL); c != 401 {
+		t.Fatalf("bez sesji: %d", c)
+	}
+	if c, _ := action(url.Values{"a": {"wezwij"}}, true, "http://zly.example"); c != 403 {
+		t.Fatalf("obcy origin: %d", c)
+	}
+	// powód spoza listy
+	if _, m := action(url.Values{"a": {"wezwij"}, "worker": {ids["Anna Nowak"]}, "reason": {"cokolwiek"}}, true, srv.URL); m["ok"] != false {
+		t.Fatalf("zly powod: %v", m)
+	}
+	// 1. wezwanie pracownika do brygadzisty: terminal 1.4 dostaje station = nazwa brygadzisty + powód
+	if _, m := action(url.Values{"a": {"wezwij"}, "worker": {ids["Anna Nowak"]}, "reason": {"Rozmowa"}}, true, srv.URL); m["ok"] != true {
+		t.Fatalf("wezwij: %v", m)
+	}
+	c := anna.wait("call", nil)
+	if c["station"] != "Jan Brygadzista" || c["reason"] != "Rozmowa" || c["from"] != "brygadzista" {
+		t.Fatalf("call: %v", c)
+	}
+	// stół nie może przejąć wezwanej osoby
+	tab.send(map[string]any{"t": "call", "worker": ids["Anna Nowak"]})
+	if r := tab.wait("call_result", nil); r["ok"] != false || !strings.Contains(r["reason"].(string), "Jan Brygadzista") {
+		t.Fatalf("call_result: %v", r)
+	}
+	anna.send(map[string]any{"t": "ack", "id": c["id"]})
+	tab.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "idzie" })
+
+	// 2. wezwanie osoby przy stole: stary tablet odrzucony, nowy dostaje alarm
+	if _, m := action(url.Values{"a": {"wezwij"}, "station": {"KONTR_D"}, "reason": {"Rozmowa"}}, true, srv.URL); m["ok"] != false || !strings.Contains(m["error"].(string), "1.5.0") {
+		t.Fatalf("stary tablet: %v", m)
+	}
+	if _, m := action(url.Values{"a": {"wezwij"}, "station": {"KONTR_C"}, "reason": {"Zmiana stanowiska"}}, true, srv.URL); m["ok"] != true {
+		t.Fatalf("wezwij stol: %v", m)
+	}
+	tcall := tab.wait("tcall", nil)
+	if tcall["from"] != "Jan Brygadzista" || tcall["reason"] != "Zmiana stanowiska" {
+		t.Fatalf("tcall: %v", tcall)
+	}
+	tab.send(map[string]any{"t": "tack", "id": tcall["id"]})
+	tab.wait("tcall_cancel", nil)
+	tcs, _ := hub.Messages()
+	if len(tcs) != 1 || tcs[0].AckAt.IsZero() {
+		t.Fatalf("tableCalls: %+v", tcs)
+	}
+
+	// 3. prośba ze stołu: oba brygadziści 1.5 dostają, Ola na przerwie nie
+	ola.send(map[string]any{"t": "break", "on": true})
+	ola.wait("break", func(m map[string]any) bool { return m["at"].(float64) > 0 })
+	tab.send(map[string]any{"t": "request", "reason": "Nieznany"})
+	if s := tab.wait("req_state", nil); s["error"] == nil {
+		t.Fatalf("zly powod prosby: %v", s)
+	}
+	tab.send(map[string]any{"t": "request", "reason": "Brak etykiety"})
+	st := tab.wait("req_state", func(m map[string]any) bool { return m["id"] != "" })
+	r := jan.wait("req", nil)
+	if r["station"] != "KONTR_C" || r["reason"] != "Brak etykiety" || r["id"] != st["id"] {
+		t.Fatalf("req: %v", r)
+	}
+	// Ola kończy przerwę: dostaje otwartą prośbę
+	ola.send(map[string]any{"t": "break", "on": false})
+	ola.wait("req", func(m map[string]any) bool { return m["id"] == r["id"] })
+	// Jan bierze z terminala, Ola dostaje odwołanie, tablet widzi kto
+	jan.send(map[string]any{"t": "req_take", "id": r["id"]})
+	ola.wait("req_cancel", func(m map[string]any) bool { return m["id"] == r["id"] })
+	taken := tab.wait("req_state", func(m map[string]any) bool { return m["takenBy"] != nil })
+	if taken["takenBy"] != "Jan Brygadzista" {
+		t.Fatalf("takenBy: %v", taken)
+	}
+	// druga osoba nie może przyjąć
+	if _, m := action(url.Values{"a": {"biore"}, "id": {r["id"].(string)}}, true, srv.URL); m["ok"] != false {
+		t.Fatalf("podwojne przyjecie: %v", m)
+	}
+	// tekst wpisany + anulowanie
+	tab.send(map[string]any{"t": "request", "text": "  skaner   nie czyta  "})
+	st = tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "skaner nie czyta" })
+	jan.wait("req", func(m map[string]any) bool { return m["reason"] == "skaner nie czyta" })
+	tab.send(map[string]any{"t": "request_cancel", "id": st["id"]})
+	jan.wait("req_cancel", func(m map[string]any) bool { return m["id"] == st["id"] })
+	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+
+	// wygasanie: wezwanie stołu bez odpowiedzi po 5 min
+	if _, m := action(url.Values{"a": {"wezwij"}, "station": {"KONTR_C"}, "reason": {"Rozmowa"}}, true, srv.URL); m["ok"] != true {
+		t.Fatalf("wezwij stol 2: %v", m)
+	}
+	tc2 := tab.wait("tcall", nil)
+	hub.mu.Lock()
+	hub.expireLocked(time.Now().Add(6 * time.Minute))
+	hub.mu.Unlock()
+	tab.wait("tcall_cancel", func(m map[string]any) bool { return m["id"] == tc2["id"] })
+
+	// lista powodów z panelu admina trafia od razu na tablet
+	call, req2 := []string{"A"}, []string{"X", "Y"}
+	if err := store.SetReasons(call, req2); err != nil {
+		t.Fatal(err)
+	}
+	hub.ReasonsChanged()
+	tab.wait("reasons", func(m map[string]any) bool { return len(m["req"].([]any)) == 2 })
+	if _, err := ParseReasons(strings.Repeat("x", 41)); err == nil {
+		t.Fatal("za dlugi powod")
+	}
+	_ = old
+}

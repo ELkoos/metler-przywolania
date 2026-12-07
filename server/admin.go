@@ -122,6 +122,19 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 					http.Redirect(w, r, "/admin#pracownicy", http.StatusSeeOther)
 					return
 				}
+			case "reasons":
+				var call, req []string
+				if call, err = ParseReasons(r.FormValue("call")); err != nil {
+					break
+				}
+				if req, err = ParseReasons(r.FormValue("req")); err != nil {
+					break
+				}
+				if err = store.SetReasons(call, req); err == nil {
+					hub.ReasonsChanged()
+					http.Redirect(w, r, "/admin#pracownicy", http.StatusSeeOther)
+					return
+				}
 			case "delete":
 				err = store.Delete(r.FormValue("id"))
 			case "station":
@@ -140,12 +153,15 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 				return
 			}
 		}
+		callR, reqR := store.Reasons()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = adminTpl.Execute(w, map[string]any{
 			"Workers":       store.Workers(),
 			"Tablets":       h.Tablets(),
 			"DeviceKey":     store.Config.DeviceKey,
 			"BreakAlertMin": store.BreakAlertMin(),
+			"CallReasons":   strings.Join(callR, "\n"),
+			"ReqReasons":    strings.Join(reqR, "\n"),
 			"Msg":           msg,
 			"Version":       version,
 		})
@@ -170,15 +186,22 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 func liveState(h *Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"workers":       h.State(),
-			"tablets":       h.Tablets(),
-			"terminals":     h.Terminals(),
-			"alerts":        h.Alerts(),
-			"breakAlerts":   h.BreakAlerts(),
-			"breakAlertMin": h.store.BreakAlertMin(),
-			"now":           time.Now().UnixMilli(),
-		})
+		_ = json.NewEncoder(w).Encode(liveData(h))
+	}
+}
+
+func liveData(h *Hub) map[string]any {
+	tcalls, reqs := h.Messages()
+	return map[string]any{
+		"tableCalls":    tcalls,
+		"requests":      reqs,
+		"workers":       h.State(),
+		"tablets":       h.Tablets(),
+		"terminals":     h.Terminals(),
+		"alerts":        h.Alerts(),
+		"breakAlerts":   h.BreakAlerts(),
+		"breakAlertMin": h.store.BreakAlertMin(),
+		"now":           time.Now().UnixMilli(),
 	}
 }
 

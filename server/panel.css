@@ -79,3 +79,18 @@ details.more{margin-top:16px}details.more summary{cursor:pointer;color:var(--mut
 .tile.przerwa{border-left-color:#7b4fd6;background:#f4efff}
 .kpi.brk{border-color:#b9a2ee;background:#f4efff}
 .alert.brk{background:#7b4fd6;font-size:16px}
+/* 1.5.0: wiadomości */
+.reasons{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:10px}
+.reasons textarea{width:100%;font:inherit;padding:6px}
+.msg{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-bottom:12px}
+.pick{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px}
+.pick button{border:1.5px solid #cbd5e1;background:#fff;border-radius:8px;padding:8px 12px;min-height:40px;font-size:14px}
+.pick button.on{border-color:#1559c7;background:#e8f1fc;font-weight:600}
+.pick button:disabled{opacity:.45;cursor:not-allowed}
+.act{background:#f59e0b;border:0;border-radius:8px;padding:10px 16px;font-weight:600;font-size:15px;min-height:44px}
+.act:disabled{opacity:.5}
+.req{border-left:4px solid #f59e0b;background:#fff7e6;padding:10px 12px;border-radius:6px;margin-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.req.taken{border-color:#15803d;background:#ecf8f0}
+.req b{font-size:16px}.req .grow{flex:1;min-width:180px}
+.out{font-size:14px;color:#555;margin:4px 0}
+.res{min-height:20px;font-size:14px;margin-top:6px}.res.bad{color:#b00020}.res.ok{color:#15803d}

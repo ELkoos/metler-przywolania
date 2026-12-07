@@ -28,6 +28,22 @@ type Call struct {
 	AckAt   time.Time `json:"ackAt,omitempty"`
 	// Escalated: minęło ackTimeout bez potwierdzenia, brygadziści dostali alert
 	Escalated bool `json:"escalated,omitempty"`
+	// From: ID brygadzisty, gdy wzywa z panelu (Station = jego nazwa); puste = wezwanie ze stołu
+	From   string `json:"from,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// callMsg: wiadomość "call" dla terminala. Starsze aplikacje pomijają "reason" i pokazują samo
+// "PODEJDŹ DO <station>", więc wezwanie od brygadzisty działa też na nich.
+func callMsg(c *Call) map[string]any {
+	m := map[string]any{"t": "call", "id": c.ID, "station": c.Station, "at": c.At.UnixMilli()}
+	if c.Reason != "" {
+		m["reason"] = c.Reason
+	}
+	if c.From != "" {
+		m["from"] = "brygadzista"
+	}
+	return m
 }
 
 // alertInfo to alert wysłany brygadzistom (wezwanie bez odpowiedzi).
@@ -66,10 +82,15 @@ type Hub struct {
 	sessions map[string]*Session // klucz: workerID
 	calls    *CallLog
 	alerts   map[string]alertInfo // aktywne alerty brygadzistów, klucz: ID wezwania
+	// wezwania osoby przy stole z panelu brygadzisty, klucz: nazwa stołu
+	tableCalls map[string]*TableCall
+	// prośby ze stołów do brygadzistów (jedna na stół), klucz: nazwa stołu
+	requests map[string]*Request
 }
 
 func NewHub(store *Store, calls *CallLog) *Hub {
-	h := &Hub{store: store, clients: map[*Client]bool{}, sessions: map[string]*Session{}, calls: calls, alerts: map[string]alertInfo{}}
+	h := &Hub{store: store, clients: map[*Client]bool{}, sessions: map[string]*Session{}, calls: calls, alerts: map[string]alertInfo{},
+		tableCalls: map[string]*TableCall{}, requests: map[string]*Request{}}
 	go h.ticker()
 	return h
 }
@@ -93,7 +114,7 @@ func (h *Hub) ticker() {
 }
 
 func (h *Hub) expireLocked(now time.Time) bool {
-	changed := false
+	changed := h.expireMessagesLocked(now)
 	for id, s := range h.sessions {
 		if s.Client == nil && !s.DisconnectAt.IsZero() && now.Sub(s.DisconnectAt) > offlineGrace {
 			h.endBreakLocked(id, s, " (auto_wylogowanie)")
@@ -349,6 +370,7 @@ func (h *Hub) Register(c *Client) {
 			list = withoutBreaks(list)
 		}
 		c.Send(map[string]any{"t": "state", "workers": list, "now": time.Now().UnixMilli()})
+		h.sendStationMessagesLocked(c)
 	} else {
 		c.Send(map[string]any{"t": "workers", "list": h.store.PublicWorkers()})
 	}
@@ -396,6 +418,8 @@ type inMsg struct {
 	Charging bool   `json:"charging"`
 	On       bool   `json:"on"`      // "break": true = początek, false = koniec
 	BreakAt  int64  `json:"breakAt"` // "login": przerwa trwająca przed ponownym połączeniem (unix ms)
+	Reason   string `json:"reason"`  // "request": gotowy powód
+	Text     string `json:"text"`    // "request": tekst wpisany na tablecie (zamiast powodu)
 }
 
 func (h *Hub) Handle(c *Client, raw []byte) {
@@ -477,7 +501,7 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 		c.Send(map[string]any{"t": "login_ok", "worker": map[string]string{"id": m.Worker, "name": h.store.WorkerName(m.Worker)}})
 		h.sendBreakLocked(s)
 		if s.Call != nil && s.Call.AckAt.IsZero() {
-			c.Send(map[string]any{"t": "call", "id": s.Call.ID, "station": s.Call.Station, "at": s.Call.At.UnixMilli()})
+			c.Send(callMsg(s.Call))
 		}
 		h.broadcastStateLocked()
 		// brygadzista logujący się w trakcie: dostaje trwające alerty
@@ -487,6 +511,7 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 					c.Send(alertMsg(a))
 				}
 			}
+			h.sendOpenRequestsLocked(m.Worker, s)
 		}
 	case "logout":
 		if id, s := h.sessionOf(c); s != nil {
@@ -517,12 +542,25 @@ func (h *Hub) handleTerminal(c *Client, m inMsg) {
 			if s.BreakAt.IsZero() {
 				s.Call = nil // "idzie" po potwierdzeniu nie ma sensu w trakcie przerwy
 				h.startBreakLocked(id, s, time.Now(), "")
+				// brygadzista na przerwie: prośby ze stołów znikają z jego terminala
+				for _, r := range h.requests {
+					if r.TakenAt.IsZero() {
+						c.Send(map[string]any{"t": "req_cancel", "id": r.ID})
+					}
+				}
 			}
 		} else {
 			h.endBreakLocked(id, s, "")
+			h.sendOpenRequestsLocked(id, s)
 		}
 		h.sendBreakLocked(s)
 		h.broadcastStateLocked()
+	case "req_take":
+		if id, s := h.sessionOf(c); s != nil && h.store.IsForeman(id) {
+			if err := h.takeRequestLocked(m.ID, id); err != nil {
+				c.Send(map[string]any{"t": "req_err", "reason": err.Error()})
+			}
+		}
 	case "alert_ack":
 		// brygadzista przyjął alert do wiadomości (wezwanie nadal czeka na pracownika)
 		if id, s := h.sessionOf(c); s != nil {
@@ -560,7 +598,7 @@ func (h *Hub) handleTablet(c *Client, m inMsg) {
 		}
 		s.Call = &Call{ID: newID(), Station: c.Station, At: time.Now()}
 		h.calls.Write("wezwanie", m.Worker, h.store.WorkerName(m.Worker), c.Station, "")
-		h.sendTo(s.Client, map[string]any{"t": "call", "id": s.Call.ID, "station": s.Call.Station, "at": s.Call.At.UnixMilli()})
+		h.sendTo(s.Client, callMsg(s.Call))
 		ok := s.Client != nil
 		reason := ""
 		if !ok {
@@ -568,6 +606,14 @@ func (h *Hub) handleTablet(c *Client, m inMsg) {
 		}
 		c.Send(map[string]any{"t": "call_result", "ok": true, "worker": m.Worker, "warning": reason})
 		h.broadcastStateLocked()
+	case "tack":
+		h.tableAckLocked(c, m.ID)
+	case "request":
+		if err := h.newRequestLocked(c, m.Reason, m.Text); err != nil {
+			c.Send(map[string]any{"t": "req_state", "error": err.Error()})
+		}
+	case "request_cancel":
+		h.cancelRequestLocked(c, m.ID)
 	case "cancel":
 		s := h.sessions[m.Worker]
 		if s != nil && s.Call != nil && s.Call.Station == c.Station {

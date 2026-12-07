@@ -65,6 +65,19 @@
 </form>
 <p class="hint" style="margin:8px 0 0">Przerwę włącza i kończy tylko pracownik na terminalu. Alert jest tylko w panelach WWW (bez alarmu na terminalach brygadzistów). Domyślnie wyłączony.</p>
 </div>
+
+<h2>Wiadomości</h2>
+<div class="box">
+<form method="post" action="/admin#pracownicy">
+<input type="hidden" name="action" value="reasons">
+<div class="reasons">
+<label>Powody wezwania z panelu brygadzisty<br><textarea name="call" rows="6">{{.CallReasons}}</textarea></label>
+<label>Prośby ze stołu do brygadzistów<br><textarea name="req" rows="6">{{.ReqReasons}}</textarea></label>
+</div>
+<button class="main">Zapisz</button>
+</form>
+<p class="hint" style="margin:8px 0 0">Jedna pozycja w wierszu, do 12 pozycji, każda do 40 znaków. Puste pole przywraca listę domyślną. Na tablecie jest zawsze dodatkowo „Wpisz tekst”. Zmiana działa od razu, bez aktualizacji aplikacji.</p>
+</div>
 </section>
 
 <section class="tab" id="tab-tablety">

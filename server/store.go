@@ -34,7 +34,22 @@ type Config struct {
 	DeviceKey     string `json:"deviceKey"`
 	// BreakAlertMin: alert w panelach, gdy przerwa trwa dłużej niż tyle minut (0 = wyłączony).
 	BreakAlertMin int `json:"breakAlertMin,omitempty"`
+	// CallReasons: gotowe powody wezwania z panelu brygadzisty (puste = domyślne).
+	CallReasons []string `json:"callReasons,omitempty"`
+	// RequestReasons: gotowe prośby ze stołu do brygadzistów (puste = domyślne).
+	RequestReasons []string `json:"requestReasons,omitempty"`
 }
+
+var (
+	defaultCallReasons    = []string{"Podejdź po instrukcje", "Zmiana stanowiska", "Pilne zamówienie", "Rozmowa"}
+	defaultRequestReasons = []string{"Awaria", "Brak etykiety", "Wyjaśnienie", "Problem z towarem"}
+)
+
+const (
+	maxReasons   = 12
+	maxReasonLen = 40 // gotowy powód
+	maxFreeText  = 80 // tekst wpisany na tablecie
+)
 
 type Store struct {
 	mu       sync.RWMutex
@@ -418,4 +433,61 @@ func (s *Store) SetBreakAlertMin(mins int) error {
 	}
 	s.Config = cfg
 	return nil
+}
+
+// Reasons zwraca listy gotowych powodów: wezwania z panelu i prośby ze stołu.
+func (s *Store) Reasons() (call, req []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	call, req = s.Config.CallReasons, s.Config.RequestReasons
+	if len(call) == 0 {
+		call = defaultCallReasons
+	}
+	if len(req) == 0 {
+		req = defaultRequestReasons
+	}
+	return append([]string(nil), call...), append([]string(nil), req...)
+}
+
+// ParseReasons: jedna pozycja w wierszu, puste pomijane, bez powtórzeń.
+func ParseReasons(text string) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, l := range strings.Split(text, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || seen[strings.ToLower(l)] {
+			continue
+		}
+		if len([]rune(l)) > maxReasonLen {
+			return nil, errors.New("Powód „" + l + "” jest za długi (max " + strconv.Itoa(maxReasonLen) + " znaków)")
+		}
+		seen[strings.ToLower(l)] = true
+		out = append(out, l)
+	}
+	if len(out) > maxReasons {
+		return nil, errors.New("Za dużo pozycji (max " + strconv.Itoa(maxReasons) + ")")
+	}
+	return out, nil
+}
+
+// SetReasons zapisuje listy powodów (pusta lista = domyślne).
+func (s *Store) SetReasons(call, req []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.Config
+	cfg.CallReasons, cfg.RequestReasons = call, req
+	if err := writeJSON(filepath.Join(s.dir, "config.json"), cfg); err != nil {
+		return err
+	}
+	s.Config = cfg
+	return nil
+}
+
+func hasReason(list []string, r string) bool {
+	for _, x := range list {
+		if x == r {
+			return true
+		}
+	}
+	return false
 }
