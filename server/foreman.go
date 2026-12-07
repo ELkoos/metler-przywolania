@@ -159,6 +159,36 @@ func foremanRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			}
 		case "biore":
 			err = h.TakeRequest(r.FormValue("id"), id)
+		case "przesylki", "drukuj":
+			order, perr := strconv.ParseInt(strings.TrimSpace(r.FormValue("zamowienie")), 10, 64)
+			if perr != nil || order <= 0 {
+				err = errors.New("Podaj numer zamówienia Base (same cyfry)")
+				break
+			}
+			if r.FormValue("a") == "przesylki" {
+				pk, e := h.labels.Packages(order)
+				if e == nil {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "packages": pk, "hasPrinter": store.Printer(NormalizeStation(r.FormValue("station"))) != ""})
+					return
+				}
+				err = e
+				break
+			}
+			var ids []int64
+			for _, v := range r.Form["pkg"] {
+				if n, e := strconv.ParseInt(v, 10, 64); e == nil {
+					ids = append(ids, n)
+				}
+			}
+			if len(ids) == 0 {
+				err = errors.New("Zaznacz przesyłki do wydruku")
+				break
+			}
+			var n int
+			if n, err = h.labels.Print(order, ids, NormalizeStation(r.FormValue("station")), store.WorkerName(id)); err == nil {
+				warn = fmt.Sprintf("Wysłano na drukarkę %s: %d", NormalizeStation(r.FormValue("station")), n)
+			}
 		default:
 			err = errors.New("Nieznana akcja")
 		}

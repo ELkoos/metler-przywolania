@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"image"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -927,4 +929,86 @@ func TestMessages(t *testing.T) {
 		t.Fatal("za dlugi powod")
 	}
 	_ = old
+}
+
+func TestLabels(t *testing.T) {
+	store, _, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := ParsePrinters("kontr_c 192.168.0.161\n\n")
+	if err != nil || pr["KONTR_C"] != "192.168.0.161" {
+		t.Fatalf("drukarki: %v %v", pr, err)
+	}
+	if _, err := ParsePrinters("KONTR_C drukarka"); err == nil {
+		t.Fatal("zly adres przyjety")
+	}
+	if err := store.SetLabels("tok", false, pr, true); err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		if r.Header.Get("X-BLToken") != "tok" {
+			t.Errorf("token: %q", r.Header.Get("X-BLToken"))
+		}
+		calls = append(calls, r.FormValue("method")+" "+r.FormValue("parameters"))
+		switch r.FormValue("method") {
+		case "getOrderPackages":
+			io.WriteString(w, `{"status":"SUCCESS","packages":[{"package_id":11,"courier_package_nr":"620A","courier_code":"paczkomaty","courier_other_name":"inpost_smart"},{"package_id":12,"courier_package_nr":"620B","courier_code":"paczkomaty"}]}`)
+		case "getLabel":
+			io.WriteString(w, `{"status":"SUCCESS","extension":"pdf","label":"`+base64.StdEncoding.EncodeToString([]byte("%PDF"))+`"}`)
+		default:
+			io.WriteString(w, `{"status":"ERROR","error_code":"X","error_message":"nieznana"}`)
+		}
+	}))
+	defer fake.Close()
+	baseAPI = fake.URL
+	l := NewLabels(store, NewCallLog(store.dir))
+	l.render = func(data []byte, ext string) (image.Image, error) {
+		if ext != "pdf" || string(data) != "%PDF" {
+			t.Errorf("render: %s %q", ext, data)
+		}
+		img := image.NewGray(image.Rect(0, 0, 297, 420)) // czarna strona A6 w punktach
+		return img, nil
+	}
+	var sentTo string
+	var sent []byte
+	l.sendRaw = func(addr string, data []byte) error { sentTo, sent = addr, data; return nil }
+
+	pk, err := l.Packages(5)
+	if err != nil || len(pk) != 2 || pk[0].Number != "620A" || pk[0].Printed != "" {
+		t.Fatalf("przesylki: %+v %v", pk, err)
+	}
+	if _, err := l.Print(5, []int64{99}, "KONTR_C", "Jan"); err == nil {
+		t.Fatal("obca przesylka przyjeta")
+	}
+	if _, err := l.Print(5, []int64{11}, "KONTR_Z", "Jan"); err == nil || !strings.Contains(err.Error(), "drukarki") {
+		t.Fatalf("stol bez drukarki: %v", err)
+	}
+	n, err := l.Print(5, []int64{11, 12}, "KONTR_C", "Jan")
+	if err != nil || n != 2 || sentTo != "192.168.0.161:9100" {
+		t.Fatalf("druk: %d %v %s", n, err, sentTo)
+	}
+	head := "CLS\r\nBITMAP 0,0,100,1200,0,"
+	one := len(head) + 100*1200 + len("\r\nPRINT 1\r\n")
+	if len(sent) != 2*one || !strings.HasPrefix(string(sent), head) {
+		t.Fatalf("zadanie TSPL: %d bajtow", len(sent))
+	}
+	// czarna strona 297x420 -> 800x1131, wyśrodkowana; po obrocie 180° czarne są ostatnie wiersze
+	bits := sent[len(head) : len(head)+100*1200]
+	if bits[0] != 0xFF || bits[len(bits)-50] != 0x00 {
+		t.Fatalf("obrot: pierwszy %x, koncowy %x", bits[0], bits[len(bits)-50])
+	}
+	pk, _ = l.Packages(5)
+	if !strings.Contains(pk[0].Printed, "KONTR_C (Jan)") {
+		t.Fatalf("znacznik wydruku: %+v", pk[0])
+	}
+	// zapamiętane po restarcie
+	if l2 := NewLabels(store, NewCallLog(store.dir)); len(l2.done) != 2 {
+		t.Fatalf("plik wydrukow: %v", l2.done)
+	}
+	if !strings.Contains(strings.Join(calls, "|"), `getLabel {"courier_code":"paczkomaty","package_id":12}`) {
+		t.Fatalf("getLabel: %v", calls)
+	}
 }

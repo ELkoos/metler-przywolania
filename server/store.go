@@ -38,6 +38,12 @@ type Config struct {
 	CallReasons []string `json:"callReasons,omitempty"`
 	// RequestReasons: gotowe prośby ze stołu do brygadzistów (puste = domyślne).
 	RequestReasons []string `json:"requestReasons,omitempty"`
+	// BaseToken: token API Base do odczytu przesyłek i etykiet (tylko na serwerze, nie w repozytorium).
+	BaseToken string `json:"baseToken,omitempty"`
+	// Printers: drukarka etykiet przy stole, np. KONTR_C -> 192.168.1.50 (port 9100, TSPL).
+	Printers map[string]string `json:"printers,omitempty"`
+	// LabelNoRotate: nie obracaj etykiety o 180° (domyślnie obracamy – tak drukują drukarki stołów).
+	LabelNoRotate bool `json:"labelNoRotate,omitempty"`
 }
 
 var (
@@ -490,4 +496,51 @@ func hasReason(list []string, r string) bool {
 		}
 	}
 	return false
+}
+
+func (s *Store) BaseToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Config.BaseToken
+}
+
+func (s *Store) Printer(station string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.Config.Printers[station]
+}
+
+func (s *Store) Printers() map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := map[string]string{}
+	for k, v := range s.Config.Printers {
+		out[k] = v
+	}
+	return out
+}
+
+func (s *Store) LabelRotate() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return !s.Config.LabelNoRotate
+}
+
+// SetLabels zapisuje ustawienia etykiet; pusty token = bez zmiany, clearToken usuwa.
+func (s *Store) SetLabels(token string, clearToken bool, printers map[string]string, rotate bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.Config
+	if clearToken {
+		cfg.BaseToken = ""
+	} else if t := strings.TrimSpace(token); t != "" {
+		cfg.BaseToken = t
+	}
+	cfg.Printers = printers
+	cfg.LabelNoRotate = !rotate
+	if err := writeJSON(filepath.Join(s.dir, "config.json"), cfg); err != nil {
+		return err
+	}
+	s.Config = cfg
+	return nil
 }

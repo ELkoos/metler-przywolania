@@ -135,6 +135,15 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 					http.Redirect(w, r, "/admin#pracownicy", http.StatusSeeOther)
 					return
 				}
+			case "labels":
+				var pr map[string]string
+				if pr, err = ParsePrinters(r.FormValue("printers")); err != nil {
+					break
+				}
+				if err = store.SetLabels(r.FormValue("token"), r.FormValue("cleartoken") == "1", pr, r.FormValue("rotate") == "1"); err == nil {
+					http.Redirect(w, r, "/admin#tablety", http.StatusSeeOther)
+					return
+				}
 			case "delete":
 				err = store.Delete(r.FormValue("id"))
 			case "station":
@@ -161,6 +170,9 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			"DeviceKey":     store.Config.DeviceKey,
 			"BreakAlertMin": store.BreakAlertMin(),
 			"CallReasons":   strings.Join(callR, "\n"),
+			"HasToken":      store.BaseToken() != "",
+			"Printers":      PrintersText(store.Printers()),
+			"Rotate":        store.LabelRotate(),
 			"ReqReasons":    strings.Join(reqR, "\n"),
 			"Msg":           msg,
 			"Version":       version,

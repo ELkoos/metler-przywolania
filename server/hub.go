@@ -86,11 +86,13 @@ type Hub struct {
 	tableCalls map[string]*TableCall
 	// prośby ze stołów do brygadzistów (jedna na stół), klucz: nazwa stołu
 	requests map[string]*Request
+	labels   *Labels
 }
 
 func NewHub(store *Store, calls *CallLog) *Hub {
 	h := &Hub{store: store, clients: map[*Client]bool{}, sessions: map[string]*Session{}, calls: calls, alerts: map[string]alertInfo{},
 		tableCalls: map[string]*TableCall{}, requests: map[string]*Request{}}
+	h.labels = NewLabels(store, calls)
 	go h.ticker()
 	return h
 }
