@@ -1,0 +1,358 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Wiadomości (1.5.0):
+//  - brygadzista wzywa z panelu pracownika z terminalem albo osobę przy stole (gotowy powód),
+//  - stół wysyła prośbę do wszystkich dostępnych brygadzistów; obsługuje ten, kto pierwszy przyjmie.
+
+// requestExpire: nieprzyjęta prośba znika po tym czasie.
+var requestExpire = 30 * time.Minute
+
+// TableCall: wezwanie osoby przy stole do brygadzisty.
+type TableCall struct {
+	ID       string    `json:"id"`
+	Station  string    `json:"station"`
+	From     string    `json:"-"` // ID brygadzisty
+	FromName string    `json:"from"`
+	Reason   string    `json:"reason"`
+	At       time.Time `json:"at"`
+	AckAt    time.Time `json:"ackAt,omitzero"`
+}
+
+// Request: prośba ze stołu do brygadzistów.
+type Request struct {
+	ID      string    `json:"id"`
+	Station string    `json:"station"`
+	Reason  string    `json:"reason"`
+	Typed   bool      `json:"typed,omitempty"` // tekst wpisany na tablecie
+	At      time.Time `json:"at"`
+	TakenBy string    `json:"takenBy,omitempty"` // nazwa brygadzisty
+	TakenAt time.Time `json:"takenAt,omitzero"`
+}
+
+// tabletKnowsMessages: aplikacja tabletu/terminala od 1.5.0 obsługuje wezwania stołu i prośby.
+func knowsMessages(c *Client) bool { return versionAtLeast(c.Version, 1, 5) }
+
+func tableCallMsg(t *TableCall) map[string]any {
+	return map[string]any{"t": "tcall", "id": t.ID, "from": t.FromName, "reason": t.Reason, "at": t.At.UnixMilli()}
+}
+
+func reqMsg(r *Request) map[string]any {
+	return map[string]any{"t": "req", "id": r.ID, "station": r.Station, "reason": r.Reason, "at": r.At.UnixMilli()}
+}
+
+// reqStateMsg: stan prośby dla tabletu stołu (pusty id = brak prośby).
+func reqStateMsg(r *Request) map[string]any {
+	if r == nil {
+		return map[string]any{"t": "req_state", "id": ""}
+	}
+	m := map[string]any{"t": "req_state", "id": r.ID, "reason": r.Reason, "at": r.At.UnixMilli()}
+	if r.TakenBy != "" {
+		m["takenBy"] = r.TakenBy
+		m["takenAt"] = r.TakenAt.UnixMilli()
+	}
+	return m
+}
+
+func (h *Hub) tabletsOf(station string) []*Client {
+	out := []*Client{}
+	for c := range h.clients {
+		if c.Role == "tablet" && c.Station == station && station != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (h *Hub) toStation(station string, msg any) {
+	for _, c := range h.tabletsOf(station) {
+		if knowsMessages(c) {
+			c.Send(msg)
+		}
+	}
+}
+
+// availableForeman: zalogowany brygadzista z połączeniem, nie na przerwie, z aplikacją 1.5+.
+func (h *Hub) availableForeman(id string, s *Session) bool {
+	return s.Client != nil && s.BreakAt.IsZero() && h.store.IsForeman(id) && knowsMessages(s.Client)
+}
+
+func (h *Hub) toForemen(msg any) int {
+	n := 0
+	for id, s := range h.sessions {
+		if h.availableForeman(id, s) {
+			s.Client.Send(msg)
+			n++
+		}
+	}
+	return n
+}
+
+// sendStationMessagesLocked: tablet po połączeniu dostaje trwające wezwanie i stan prośby swojego stołu.
+func (h *Hub) sendStationMessagesLocked(c *Client) {
+	if !knowsMessages(c) {
+		return
+	}
+	c.Send(h.reasonsMsg())
+	if c.Station == "" {
+		return
+	}
+	if t := h.tableCalls[c.Station]; t != nil && t.AckAt.IsZero() {
+		c.Send(tableCallMsg(t))
+	}
+	c.Send(reqStateMsg(h.requests[c.Station]))
+}
+
+// sendOpenRequestsLocked: brygadzista (logowanie, koniec przerwy) dostaje nieprzyjęte prośby.
+func (h *Hub) sendOpenRequestsLocked(id string, s *Session) {
+	if !h.availableForeman(id, s) {
+		return
+	}
+	for _, r := range h.requests {
+		if r.TakenAt.IsZero() {
+			s.Client.Send(reqMsg(r))
+		}
+	}
+}
+
+// ---- wezwania z panelu brygadzisty ----
+
+// ForemanCallWorker: brygadzista wzywa pracownika z terminalem do siebie.
+// warn: wezwanie wysłane, ale z uwagą (np. terminal bez połączenia).
+func (h *Hub) ForemanCallWorker(foremanID, workerID, reason string) (warn string, err error) {
+	call, _ := h.store.Reasons()
+	if !hasReason(call, reason) {
+		return "", errors.New("Wybierz powód z listy")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if workerID == foremanID {
+		return "", errors.New("Nie możesz wezwać samego siebie")
+	}
+	s := h.sessions[workerID]
+	if s == nil {
+		return "", errors.New("Pracownik nie jest zalogowany")
+	}
+	name := h.store.WorkerName(workerID)
+	if !s.BreakAt.IsZero() {
+		return "", errors.New(name + " ma przerwę od " + s.BreakAt.Format("15:04"))
+	}
+	from := h.store.WorkerName(foremanID)
+	if s.Call != nil && s.Call.AckAt.IsZero() && s.Call.From != foremanID {
+		return "", errors.New("Już wezwany przez: " + s.Call.Station)
+	}
+	s.Call = &Call{ID: newID(), Station: from, At: time.Now(), From: foremanID, Reason: reason}
+	h.calls.Write("wezwanie", workerID, name, from, reason)
+	h.sendTo(s.Client, callMsg(s.Call))
+	h.broadcastStateLocked()
+	if s.Client == nil {
+		return "Terminal bez połączenia – wezwanie dotrze po połączeniu", nil
+	}
+	return "", nil
+}
+
+// ForemanCancelWorker: brygadzista odwołuje swoje wezwanie pracownika.
+func (h *Hub) ForemanCancelWorker(foremanID, workerID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.sessions[workerID]
+	if s == nil || s.Call == nil || s.Call.From != foremanID {
+		return
+	}
+	h.calls.Write("anulowanie", workerID, h.store.WorkerName(workerID), s.Call.Station, "")
+	h.sendTo(s.Client, map[string]any{"t": "call_cancel", "id": s.Call.ID})
+	s.Call = nil
+	h.broadcastStateLocked()
+}
+
+// ForemanCallTable: brygadzista wzywa osobę przy stole (alarm na tablecie stołu).
+func (h *Hub) ForemanCallTable(foremanID, station, reason string) error {
+	call, _ := h.store.Reasons()
+	if !hasReason(call, reason) {
+		return errors.New("Wybierz powód z listy")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	tabs := h.tabletsOf(station)
+	if len(tabs) == 0 {
+		return errors.New("Tablet stołu " + station + " nie jest połączony")
+	}
+	ok := false
+	for _, c := range tabs {
+		ok = ok || knowsMessages(c)
+	}
+	if !ok {
+		return errors.New("Tablet stołu " + station + " ma starą wersję aplikacji (potrzebna 1.5.0)")
+	}
+	from := h.store.WorkerName(foremanID)
+	if t := h.tableCalls[station]; t != nil && t.AckAt.IsZero() && t.From != foremanID {
+		return errors.New(station + " jest już wzywany przez: " + t.FromName)
+	}
+	t := &TableCall{ID: newID(), Station: station, From: foremanID, FromName: from, Reason: reason, At: time.Now()}
+	h.tableCalls[station] = t
+	h.calls.Write("wezwanie_stolu", foremanID, from, station, reason)
+	h.toStation(station, tableCallMsg(t))
+	return nil
+}
+
+// ForemanCancelTable: brygadzista odwołuje swoje wezwanie stołu.
+func (h *Hub) ForemanCancelTable(foremanID, station string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.tableCalls[station]
+	if t == nil || t.From != foremanID {
+		return
+	}
+	h.calls.Write("anulowanie_stolu", foremanID, t.FromName, station, "")
+	h.toStation(station, map[string]any{"t": "tcall_cancel", "id": t.ID})
+	delete(h.tableCalls, station)
+}
+
+func (h *Hub) tableAckLocked(c *Client, id string) {
+	t := h.tableCalls[c.Station]
+	if t == nil || t.ID != id || !t.AckAt.IsZero() {
+		return
+	}
+	t.AckAt = time.Now()
+	h.calls.Write("potwierdzenie_stolu", t.From, t.FromName, t.Station, fmt.Sprintf("%.0f s", t.AckAt.Sub(t.At).Seconds()))
+	h.toStation(t.Station, map[string]any{"t": "tcall_cancel", "id": t.ID}) // drugi tablet przy tym samym stole
+}
+
+// ---- prośby ze stołu ----
+
+func (h *Hub) newRequestLocked(c *Client, reason, text string) error {
+	if c.Station == "" {
+		return errors.New("Tablet nie ma przypisanego stołu (panel serwera)")
+	}
+	typed := false
+	if t := strings.Join(strings.Fields(text), " "); t != "" {
+		if len([]rune(t)) > maxFreeText {
+			return fmt.Errorf("Tekst za długi (max %d znaków)", maxFreeText)
+		}
+		reason, typed = t, true
+	} else {
+		_, req := h.store.Reasons()
+		if !hasReason(req, reason) {
+			return errors.New("Nieznany powód prośby")
+		}
+	}
+	// nowa prośba zastępuje poprzednią z tego stołu
+	if old := h.requests[c.Station]; old != nil && old.TakenAt.IsZero() {
+		h.toForemen(map[string]any{"t": "req_cancel", "id": old.ID})
+		h.calls.Write("prosba_anulowana", "", "", old.Station, "zastąpiona nową")
+	}
+	r := &Request{ID: newID(), Station: c.Station, Reason: reason, Typed: typed, At: time.Now()}
+	h.requests[c.Station] = r
+	n := h.toForemen(reqMsg(r))
+	info := reason
+	if typed {
+		info = "tekst: " + reason
+	}
+	h.calls.Write("prosba", "", "", r.Station, fmt.Sprintf("%s (brygadziści: %d)", info, n))
+	h.toStation(r.Station, reqStateMsg(r))
+	return nil
+}
+
+func (h *Hub) cancelRequestLocked(c *Client, id string) {
+	r := h.requests[c.Station]
+	if r == nil || r.ID != id || !r.TakenAt.IsZero() {
+		return
+	}
+	delete(h.requests, c.Station)
+	h.toForemen(map[string]any{"t": "req_cancel", "id": r.ID})
+	h.calls.Write("prosba_anulowana", "", "", r.Station, "")
+	h.toStation(r.Station, reqStateMsg(nil))
+}
+
+// takeRequestLocked: brygadzista przyjmuje prośbę (terminal albo panel). Pierwszy wygrywa.
+func (h *Hub) takeRequestLocked(id, foremanID string) error {
+	var r *Request
+	for _, x := range h.requests {
+		if x.ID == id {
+			r = x
+		}
+	}
+	if r == nil {
+		return errors.New("Prośba już nieaktualna")
+	}
+	if !r.TakenAt.IsZero() {
+		return errors.New("Prośbę z " + r.Station + " już przyjął: " + r.TakenBy)
+	}
+	r.TakenBy, r.TakenAt = h.store.WorkerName(foremanID), time.Now()
+	h.calls.Write("prosba_przyjeta", foremanID, r.TakenBy, r.Station, fmt.Sprintf("%.0f s", r.TakenAt.Sub(r.At).Seconds()))
+	h.toForemen(map[string]any{"t": "req_cancel", "id": r.ID})
+	h.toStation(r.Station, reqStateMsg(r))
+	return nil
+}
+
+// TakeRequest: przyjęcie prośby z panelu brygadzisty.
+func (h *Hub) TakeRequest(id, foremanID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.takeRequestLocked(id, foremanID)
+}
+
+// expireMessagesLocked: wygasanie wezwań stołów i próśb (wywoływane co 5 s).
+func (h *Hub) expireMessagesLocked(now time.Time) bool {
+	for st, t := range h.tableCalls {
+		if t.AckAt.IsZero() && now.Sub(t.At) > callExpire {
+			h.calls.Write("wygasle_stolu", t.From, t.FromName, st, "")
+			h.toStation(st, map[string]any{"t": "tcall_cancel", "id": t.ID})
+			delete(h.tableCalls, st)
+		} else if !t.AckAt.IsZero() && now.Sub(t.AckAt) > comingDuration {
+			delete(h.tableCalls, st)
+		}
+	}
+	for st, r := range h.requests {
+		if r.TakenAt.IsZero() && now.Sub(r.At) > requestExpire {
+			h.calls.Write("prosba_wygasla", "", "", st, r.Reason)
+			h.toForemen(map[string]any{"t": "req_cancel", "id": r.ID})
+			h.toStation(st, reqStateMsg(nil))
+			delete(h.requests, st)
+		} else if !r.TakenAt.IsZero() && now.Sub(r.TakenAt) > comingDuration {
+			h.toStation(st, reqStateMsg(nil))
+			delete(h.requests, st)
+		}
+	}
+	return false // stan pracowników bez zmian
+}
+
+// Messages: wezwania stołów i prośby do paneli WWW.
+func (h *Hub) Messages() (tcalls []TableCall, reqs []Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	tcalls, reqs = []TableCall{}, []Request{}
+	for _, t := range h.tableCalls {
+		tcalls = append(tcalls, *t)
+	}
+	for _, r := range h.requests {
+		reqs = append(reqs, *r)
+	}
+	sort.Slice(tcalls, func(i, j int) bool { return tcalls[i].At.Before(tcalls[j].At) })
+	sort.Slice(reqs, func(i, j int) bool { return reqs[i].At.Before(reqs[j].At) })
+	return
+}
+
+func (h *Hub) reasonsMsg() map[string]any {
+	_, req := h.store.Reasons()
+	return map[string]any{"t": "reasons", "req": req}
+}
+
+// ReasonsChanged: nowa lista próśb trafia od razu na tablety.
+func (h *Hub) ReasonsChanged() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	msg := h.reasonsMsg()
+	for c := range h.clients {
+		if c.Role == "tablet" && knowsMessages(c) {
+			c.Send(msg)
+		}
+	}
+}

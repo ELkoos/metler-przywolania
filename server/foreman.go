@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -98,6 +100,28 @@ func requireForeman(store *Store, next func(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// foremanAction: POST z panelu brygadzisty, tylko z ważną sesją brygadzisty (nie hasłem admina).
+func foremanAction(store *Store, next func(w http.ResponseWriter, r *http.Request, id string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		securityHeaders(w)
+		if r.Method != http.MethodPost {
+			http.Error(w, "Tylko POST", http.StatusMethodNotAllowed)
+			return
+		}
+		if !sameOrigin(r) {
+			http.Error(w, "Odrzucono żądanie spoza panelu", http.StatusForbidden)
+			return
+		}
+		id, _ := foremanFromRequest(store, r)
+		if id == "" {
+			http.Error(w, "Wymagane logowanie kontem brygadzisty", http.StatusUnauthorized)
+			return
+		}
+		_ = r.ParseForm()
+		next(w, r, id)
+	}
+}
+
 func foremanRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 	mux.HandleFunc("/brygadzista", requireForeman(store, func(w http.ResponseWriter, r *http.Request, who string) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -107,7 +131,74 @@ func foremanRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 	mux.HandleFunc("/brygadzista/raporty", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/brygadzista#raporty", http.StatusSeeOther)
 	})
-	mux.HandleFunc("/brygadzista/stan", requireForeman(store, func(w http.ResponseWriter, r *http.Request, _ string) { liveState(h)(w, r) }))
+	mux.HandleFunc("/brygadzista/stan", requireForeman(store, func(w http.ResponseWriter, r *http.Request, _ string) {
+		d := liveData(h)
+		// akcje (wezwania, prośby) tylko z kontem brygadzisty; hasło administratora = sam podgląd
+		if id, name := foremanFromRequest(store, r); id != "" {
+			d["me"], d["meName"] = id, name
+			d["callReasons"], _ = store.Reasons()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(d)
+	}))
+	mux.HandleFunc("/brygadzista/akcja", foremanAction(store, func(w http.ResponseWriter, r *http.Request, id string) {
+		var warn string
+		var err error
+		switch r.FormValue("a") {
+		case "wezwij":
+			if st := r.FormValue("station"); st != "" {
+				err = h.ForemanCallTable(id, st, r.FormValue("reason"))
+			} else {
+				warn, err = h.ForemanCallWorker(id, r.FormValue("worker"), r.FormValue("reason"))
+			}
+		case "odwolaj":
+			if st := r.FormValue("station"); st != "" {
+				h.ForemanCancelTable(id, st)
+			} else {
+				h.ForemanCancelWorker(id, r.FormValue("worker"))
+			}
+		case "biore":
+			err = h.TakeRequest(r.FormValue("id"), id)
+		case "przesylki", "drukuj":
+			order, perr := strconv.ParseInt(strings.TrimSpace(r.FormValue("zamowienie")), 10, 64)
+			if perr != nil || order <= 0 {
+				err = errors.New("Podaj numer zamówienia Base (same cyfry)")
+				break
+			}
+			if r.FormValue("a") == "przesylki" {
+				pk, e := h.labels.Packages(order)
+				if e == nil {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "packages": pk, "hasPrinter": store.Printer(NormalizeStation(r.FormValue("station"))) != ""})
+					return
+				}
+				err = e
+				break
+			}
+			var ids []int64
+			for _, v := range r.Form["pkg"] {
+				if n, e := strconv.ParseInt(v, 10, 64); e == nil {
+					ids = append(ids, n)
+				}
+			}
+			if len(ids) == 0 {
+				err = errors.New("Zaznacz przesyłki do wydruku")
+				break
+			}
+			var n int
+			if n, err = h.labels.Print(order, ids, NormalizeStation(r.FormValue("station")), store.WorkerName(id)); err == nil {
+				warn = fmt.Sprintf("Wysłano na drukarkę %s: %d", NormalizeStation(r.FormValue("station")), n)
+			}
+		default:
+			err = errors.New("Nieznana akcja")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		res := map[string]any{"ok": err == nil, "warning": warn}
+		if err != nil {
+			res["error"] = err.Error()
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
 	mux.HandleFunc("/brygadzista/statystyki", requireForeman(store, func(w http.ResponseWriter, r *http.Request, _ string) { statsHandler(h)(w, r) }))
 
 	mux.HandleFunc("/brygadzista/logowanie", func(w http.ResponseWriter, r *http.Request) {

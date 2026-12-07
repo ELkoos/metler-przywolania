@@ -23,12 +23,14 @@ class TabletActivity : Activity() {
     private lateinit var empty: TextView
     private lateinit var title: TextView
     private lateinit var perms: LinearLayout
+    private lateinit var reqBar: LinearLayout
     private val ticker = Handler(Looper.getMainLooper())
     private val listener: () -> Unit = { render() }
     private val tick = object : Runnable {
         override fun run() {
             // odświeżanie licznika czasu tylko, gdy ktoś czeka na potwierdzenie
-            if (AppState.tabletWorkers.any { it.status == "wezwany" || it.status == "brak_odpowiedzi" }) render()
+            if (AppState.tabletWorkers.any { it.status == "wezwany" || it.status == "brak_odpowiedzi" } ||
+                AppState.myRequest?.takenBy == "") render()
             ticker.postDelayed(this, 1000)
         }
     }
@@ -44,6 +46,8 @@ class TabletActivity : Activity() {
         root.addView(bar)
         perms = vbox(0).apply { setPadding(dp(16), 0, dp(16), 0) }
         root.addView(perms)
+        reqBar = vbox(0).apply { setPadding(dp(16), dp(10), dp(16), 0) }
+        root.addView(reqBar)
         val hint = text("Dotknij osobę, aby wezwać ją do stanowiska. Dotknij ponownie, aby anulować.", 14f, color = C.MUTED)
         hint.setPadding(dp(16), dp(10), dp(16), 0)
         root.addView(hint)
@@ -94,6 +98,7 @@ class TabletActivity : Activity() {
         status.text = if (!AppState.connected) "⚠ " + AppState.connectError.ifEmpty { "Łączenie…" }
             else if (noStation) "Przypisz stół w panelu serwera · ID tabletu ${prefs.deviceId}"
             else "Połączono z serwerem"
+        renderRequest(noStation)
         val list = AppState.tabletWorkers
         empty.gone(list.isNotEmpty() || !AppState.connected)
         val cols = columns()
@@ -132,6 +137,70 @@ class TabletActivity : Activity() {
                 setMargins(dp(6), dp(6), dp(6), dp(6))
             }
             grid.addView(box, params)
+        }
+    }
+
+    // ---------- prośba do brygadzisty ----------
+
+    private fun renderRequest(noStation: Boolean) {
+        reqBar.removeAllViews()
+        if (noStation || !AppState.connected) return
+        val r = AppState.myRequest
+        val now = System.currentTimeMillis() + AppState.serverTimeOffset
+        if (r == null) {
+            reqBar.addView(bigButton("Prośba do brygadzisty", C.AMBER, C.TEXT) { pickRequest() }, lp())
+            return
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(if (r.takenBy.isEmpty()) C.YELLOW_BG else C.BLUE_BG, dp(10).toFloat())
+            setPadding(dp(14), dp(10), dp(8), dp(10))
+        }
+        val msg = if (r.takenBy.isEmpty()) "Prośba wysłana: ${r.reason} · czeka ${mmss(now - r.at)}"
+            else "${r.takenBy} idzie do Ciebie ✓ (${r.reason})"
+        row.addView(text(msg, 18f, true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        if (r.takenBy.isEmpty()) {
+            row.addView(bigButton("Anuluj", C.NAVY) {
+                LinkService.send(JSONObject().put("t", "request_cancel").put("id", r.id))
+            })
+        }
+        reqBar.addView(row, lp())
+    }
+
+    private fun pickRequest() {
+        val box = vbox(16)
+        var dlg: AlertDialog? = null
+        for (reason in AppState.requestReasons) {
+            box.addView(bigButton(reason, C.AMBER, C.TEXT) { sendRequest(reason, ""); dlg?.dismiss() }, lp(top = dp(8)))
+        }
+        box.addView(bigButton("Wpisz tekst…", C.GREY_BG, C.TEXT) { dlg?.dismiss(); typeRequest() }, lp(top = dp(16)))
+        dlg = AlertDialog.Builder(this)
+            .setTitle("Brygadzista, podejdź do ${prefs.station}:")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Zamknij", null)
+            .show()
+    }
+
+    private fun typeRequest() {
+        val input = android.widget.EditText(this).apply {
+            hint = "Czego potrzebujesz?"; textSize = 20f
+            filters = arrayOf(android.text.InputFilter.LengthFilter(80))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Brygadzista, podejdź do ${prefs.station}:")
+            .setView(input)
+            .setPositiveButton("Wyślij") { _, _ ->
+                val t = input.text.toString().trim()
+                if (t.isNotEmpty()) sendRequest("", t)
+            }
+            .setNegativeButton("Anuluj", null)
+            .show()
+    }
+
+    private fun sendRequest(reason: String, typed: String) {
+        if (!LinkService.send(JSONObject().put("t", "request").put("reason", reason).put("text", typed))) {
+            Toast.makeText(this, "Brak połączenia z serwerem", Toast.LENGTH_LONG).show()
         }
     }
 

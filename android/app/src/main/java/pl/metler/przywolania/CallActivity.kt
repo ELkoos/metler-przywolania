@@ -8,7 +8,8 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.LinearLayout
 
-/** Ekran wezwania: duży napis ze stanowiskiem i przycisk "IDĘ". */
+/** Ekran wezwania: duży napis ze stanowiskiem (albo brygadzistą), powód i przycisk "IDĘ".
+ *  Terminal: wezwanie ze stołu lub z panelu brygadzisty. Tablet: brygadzista wzywa osobę przy stole. */
 class CallActivity : Activity() {
     private lateinit var root: LinearLayout
     private val listener: () -> Unit = { render() }
@@ -32,10 +33,20 @@ class CallActivity : Activity() {
 
     private fun render() {
         val c = AppState.activeCall
-        if (c == null) { finish(); return }
+        val tc = AppState.tableCall
+        if (c == null && tc == null) { finish(); return }
+        val target = c?.station ?: tc!!.from
+        val reason = c?.reason ?: tc!!.reason
         root.removeAllViews()
         root.addView(text("PODEJDŹ DO", 28f, true, Color.WHITE).apply { gravity = Gravity.CENTER })
-        root.addView(text(c.station, 44f, true, Color.WHITE).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(40)) })
+        root.addView(text(target, 44f, true, Color.WHITE).apply { gravity = Gravity.CENTER; setPadding(0, dp(12), 0, if (reason.isEmpty()) dp(40) else dp(12)) })
+        if (reason.isNotEmpty()) {
+            root.addView(text(reason, 26f, true, C.TEXT).apply {
+                gravity = Gravity.CENTER
+                background = rounded(Color.WHITE, dp(10).toFloat())
+                setPadding(dp(12), dp(14), dp(12), dp(14))
+            }, lp().apply { bottomMargin = dp(32) })
+        }
         root.addView(bigButton("IDĘ", Color.WHITE, C.ORANGE) {
             LinkService.instance?.ack() ?: LinkService.start(this, LinkService.ACTION_ACK)
             finish()

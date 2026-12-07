@@ -9,7 +9,13 @@ data class WorkerState(
     val station: String, val since: Long, val online: Boolean,
     val escalated: Boolean = false
 )
-data class CallInfo(val id: String, val station: String, val at: Long)
+data class CallInfo(val id: String, val station: String, val at: Long, val reason: String = "")
+/** Tablet: brygadzista wzywa osobę przy stole do siebie. */
+data class TableCallInfo(val id: String, val from: String, val reason: String, val at: Long)
+/** Terminal brygadzisty: prośba ze stołu. */
+data class ReqInfo(val id: String, val station: String, val reason: String, val at: Long)
+/** Tablet: prośba wysłana z tego stołu (takenBy pusty = czeka). */
+data class MyRequest(val id: String, val reason: String, val at: Long, val takenBy: String)
 /** Alert dla brygadzisty: wezwany pracownik nie odpowiada. */
 data class AlertInfo(val id: String, val station: String, val worker: String, val at: Long)
 
@@ -27,6 +33,10 @@ object AppState {
     var alerts: List<AlertInfo> = emptyList()            // terminal brygadzisty: wezwania bez odpowiedzi
     var goingTo: String = ""                             // terminal: stół, do którego pracownik idzie (po "IDĘ")
     var goingUntil: Long = 0                             // do kiedy pokazywać "Idziesz do" (czas lokalny, ms)
+    var tableCall: TableCallInfo? = null                 // tablet: wezwanie osoby przy stole
+    var requestReasons: List<String> = emptyList()       // tablet: gotowe prośby (z panelu admina)
+    var myRequest: MyRequest? = null                     // tablet: prośba wysłana z tego stołu
+    var requests: List<ReqInfo> = emptyList()            // terminal brygadzisty: prośby ze stołów
     var toast: String = ""
 
     private val main = Handler(Looper.getMainLooper())

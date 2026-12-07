@@ -65,6 +65,19 @@
 </form>
 <p class="hint" style="margin:8px 0 0">Przerwę włącza i kończy tylko pracownik na terminalu. Alert jest tylko w panelach WWW (bez alarmu na terminalach brygadzistów). Domyślnie wyłączony.</p>
 </div>
+
+<h2>Wiadomości</h2>
+<div class="box">
+<form method="post" action="/admin#pracownicy">
+<input type="hidden" name="action" value="reasons">
+<div class="reasons">
+<label>Powody wezwania z panelu brygadzisty<br><textarea name="call" rows="6">{{.CallReasons}}</textarea></label>
+<label>Prośby ze stołu do brygadzistów<br><textarea name="req" rows="6">{{.ReqReasons}}</textarea></label>
+</div>
+<button class="main">Zapisz</button>
+</form>
+<p class="hint" style="margin:8px 0 0">Jedna pozycja w wierszu, do 12 pozycji, każda do 40 znaków. Puste pole przywraca listę domyślną. Na tablecie jest zawsze dodatkowo „Wpisz tekst”. Zmiana działa od razu, bez aktualizacji aplikacji.</p>
+</div>
 </section>
 
 <section class="tab" id="tab-tablety">
@@ -85,8 +98,22 @@
 <div class="box">
 <dl class="info">
 <dt>Klucz urządzeń</dt><dd><code>{{.DeviceKey}}</code> – wpisz w ustawieniach aplikacji na tabletach i terminalach</dd>
-<dt>Panel brygadzisty</dt><dd><code>/brygadzista</code> – tylko podgląd, logowanie loginem i PIN-em brygadzisty</dd>
+<dt>Panel brygadzisty</dt><dd><code>/brygadzista</code> – logowanie loginem i PIN-em brygadzisty: podgląd, wezwania do siebie, prośby ze stołów, wydruk etykiet</dd>
 </dl>
+</div>
+<h2>Etykiety przesyłek</h2>
+<div class="box">
+<form method="post" action="/admin#tablety">
+<input type="hidden" name="action" value="labels">
+<div class="reasons">
+<label>Token API Base {{if .HasToken}}<b>(ustawiony)</b>{{else}}<b class="err">(brak)</b>{{end}}<br><input name="token" type="password" autocomplete="off" placeholder="{{if .HasToken}}zostaw puste, aby nie zmieniać{{else}}wklej token{{end}}" style="width:100%">
+{{if .HasToken}}<br><label><input type="checkbox" name="cleartoken" value="1"> usuń token</label>{{end}}</label>
+<label>Drukarki przy stołach (stół, spacja, adres IP)<br><textarea name="printers" rows="6" placeholder="KONTR_C 192.168.0.161">{{.Printers}}</textarea></label>
+</div>
+<label><input type="checkbox" name="rotate" value="1"{{if .Rotate}} checked{{end}}> Obracaj etykietę o 180° (drukarki Qoltec w trybie TSC drukują inaczej do góry nogami)</label><br>
+<button class="main">Zapisz</button>
+</form>
+<p class="hint" style="margin:8px 0 0">Serwer tylko czyta przesyłki zamówienia z Base (getOrderPackages, getLabel) i nic w Base nie tworzy. Etykieta 100×150 mm, wydruk na porcie 9100 poleceniem TSPL. Token jest zapisany tylko w config.json na serwerze.</p>
 </div>
 </section>
 </main>

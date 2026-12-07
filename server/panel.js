@@ -52,6 +52,8 @@ async function loadStats(base){
 function renderBoard(d){
   const byStation={};for(const w of d.workers){if(w.station&&w.status!=='dostepny'&&w.status!=='brak_polaczenia')byStation[w.station]=w}
   const st={};for(const w of d.workers)st[w.name]=w;
+  const tc={};for(const t of (d.tableCalls||[]))tc[t.station]=t;
+  const rq={};for(const r of (d.requests||[]))rq[r.station]=r;
   const tOn=d.tablets.filter(t=>t.online).length;
   const logged=d.terminals.filter(t=>t.worker);
   const free=d.terminals.filter(t=>!t.worker);
@@ -67,7 +69,10 @@ function renderBoard(d){
     const w=t.station&&byStation[t.station];
     h+='<div class="tile '+(t.online?'':'off ')+(w?w.status:'')+'" title="ID '+esc(t.device)+(t.ip?' · '+esc(t.ip):'')+(t.version?' · wersja '+esc(t.version):'')+'">'
       +'<div class="nm"><i class="dot'+(t.online?' on':'')+'"></i>'+(t.station?esc(t.station):'<i>bez stołu</i>')+'</div>'
-      +'<div class="sub">'+(w?esc(w.name)+' · '+N[w.status]+' '+ago(d.now-w.since):(t.online?'online':'offline'))+'</div></div>'}
+      +'<div class="sub">'+(w?esc(w.name)+' · '+N[w.status]+' '+ago(d.now-w.since):(t.online?'online':'offline'))+'</div>'
+      +(t.station&&tc[t.station]?'<div class="sub">'+(tc[t.station].ackAt?'idzie do ':'wezwany przez ')+esc(tc[t.station].from)+'</div>':'')
+      +(t.station&&rq[t.station]?'<div class="sub"><b>Prośba:</b> '+esc(rq[t.station].reason)+(rq[t.station].takenBy?' · '+esc(rq[t.station].takenBy):'')+'</div>':'')
+      +'</div>'}
   if(!d.tablets.length)h+='<p class="hint">Żaden tablet jeszcze się nie połączył.</p>';
   h+='</div><h2>Zalogowani na terminalach <small>'+logged.length+'</small></h2><div class="tiles">';
   for(const t of logged){

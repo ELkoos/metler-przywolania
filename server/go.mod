@@ -8,3 +8,5 @@ require (
 	github.com/coder/websocket v1.8.15
 	golang.org/x/sys v0.38.0
 )
+
+require golang.org/x/image v0.23.0
