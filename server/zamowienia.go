@@ -8,20 +8,30 @@ import (
 )
 
 // Bieżące zamówienie stołu (1.5.2): WMS po spakowaniu wpisuje do „Pole dodatkowe 2” w Base
-// tekst „PI 1194860/MAG/2026|Kontr_G[|GAB_A]” i ustawia status WMS END. Dziennik API Base
+// tekst „PI 1194860/MAG/2026|Kontr_G[|GAB_A]” i ustawia status WMS END (albo Skontr 2 /
+// Błąd Etykiety – też przeszukiwane, patrz packedSmallStatuses). Dziennik API Base
 // (getJournalList) na koncie jest wyłączony, więc serwer szuka NA ŻĄDANIE (prośba stołu
 // z polem [zamówienie] bez wpisanego numeru): czyta zamówienia w statusie WMS END
 // potwierdzone w ostatnich 4 dniach (pomiar 08.12: 99% pakowanych zamówień) i bierze
 // zamówienie stołu z najpóźniejszym wejściem w status. Tylko odczyt.
 
 const (
-	packedStatusID = 341659          // status Base „WMS END” (zamówienie spakowane)
+	packedStatusID = 341659 // status Base „WMS END” (zamówienie spakowane)
 	packedLookback = 4 * 24 * time.Hour
-	packedFresh    = 2 * time.Hour   // starsze spakowanie nie jest „bieżącym zamówieniem”
+	packedFresh    = 2 * time.Hour // starsze spakowanie nie jest „bieżącym zamówieniem”
 	packedCacheTTL = 60 * time.Second
-	packedWorkers  = 4               // równoległe okna dat (po 1 dniu)
-	packedMaxPages = 40              // bezpiecznik na okno
+	packedWorkers  = 4  // równoległe okna dat (po 1 dniu)
+	packedMaxPages = 40 // bezpiecznik na okno
 )
+
+// Statusy przed WMS END, w których zamówienie ma już wpisany stół (pomiar 08.12: po 1 stronie,
+// 47 i 26 zamówień). „WMS Błąd Etykiety” to właśnie przypadek, gdy stół potrzebuje etykiety.
+var packedSmallStatuses = []int{
+	341656, // WMS Skontr 2
+	341657, // WMS Błąd Etykiety
+}
+
+const smallLookback = 30 * 24 * time.Hour
 
 type tableOrder struct {
 	Order string    `json:"order"`
@@ -73,20 +83,31 @@ func (t *TableOrders) Lookup(station string, now time.Time) (string, error) {
 
 // scan: zamówienia w WMS END, potwierdzone w oknie packedLookback, w packedWorkers oknach równolegle.
 func (t *TableOrders) scan(now time.Time) (map[string]tableOrder, int, error) {
+	type window struct {
+		status   int
+		from, to int64
+	}
+	var wins []window
+	day := int64((packedLookback / packedWorkers).Seconds())
+	start := now.Add(-packedLookback).Unix()
+	for w := int64(0); w < packedWorkers; w++ {
+		to := start + (w+1)*day
+		if w == packedWorkers-1 {
+			to = now.Unix() + 1
+		}
+		wins = append(wins, window{packedStatusID, start + w*day, to})
+	}
+	for _, st := range packedSmallStatuses {
+		wins = append(wins, window{st, now.Add(-smallLookback).Unix(), now.Unix() + 1})
+	}
 	type res struct {
 		m     map[string]tableOrder
 		calls int
 		err   error
 	}
-	day := packedLookback / packedWorkers
-	start := now.Add(-packedLookback).Unix()
-	out := make(chan res, packedWorkers)
-	for w := 0; w < packedWorkers; w++ {
-		from, to := start+int64(w)*int64(day.Seconds()), start+int64(w+1)*int64(day.Seconds())
-		if w == packedWorkers-1 {
-			to = now.Unix() + 1
-		}
-		go func(from, to int64) {
+	out := make(chan res, len(wins))
+	for _, win := range wins {
+		go func(status int, from, to int64) {
 			r := res{m: map[string]tableOrder{}}
 			for page := 0; page < packedMaxPages; page++ {
 				var o struct {
@@ -98,7 +119,7 @@ func (t *TableOrders) scan(now time.Time) (map[string]tableOrder, int, error) {
 					} `json:"orders"`
 				}
 				r.calls++
-				if err := t.l.base("getOrders", map[string]any{"status_id": packedStatusID, "date_confirmed_from": from}, &o); err != nil {
+				if err := t.l.base("getOrders", map[string]any{"status_id": status, "date_confirmed_from": from}, &o); err != nil {
 					r.err = err
 					break
 				}
@@ -128,12 +149,12 @@ func (t *TableOrders) scan(now time.Time) (map[string]tableOrder, int, error) {
 				from = last + 1
 			}
 			out <- r
-		}(from, to)
+		}(win.status, win.from, win.to)
 	}
 	all := map[string]tableOrder{}
 	calls := 0
 	var firstErr error
-	for w := 0; w < packedWorkers; w++ {
+	for range wins {
 		r := <-out
 		calls += r.calls
 		if r.err != nil && firstErr == nil {

@@ -1095,8 +1095,16 @@ func TestTableOrders(t *testing.T) {
 		mu.Lock()
 		calls++
 		mu.Unlock()
-		if r.FormValue("method") != "getOrders" || p.StatusID != packedStatusID {
+		if r.FormValue("method") != "getOrders" {
 			t.Errorf("zapytanie: %s %s", r.FormValue("method"), r.FormValue("parameters"))
+		}
+		if p.StatusID == 341657 { // Błąd Etykiety: najświeższe zamówienie KONTR_G
+			fmt.Fprintf(w, `{"status":"SUCCESS","orders":[{"order_id":777,"date_confirmed":%d,"date_in_status":%d,"extra_field_2":"PI 7/MAG|Kontr_G"}]}`, now.Add(-20*time.Hour).Unix(), now.Add(-2*time.Minute).Unix())
+			return
+		}
+		if p.StatusID != packedStatusID {
+			fmt.Fprint(w, `{"status":"SUCCESS","orders":[]}`)
+			return
 		}
 		var out []string
 		for _, o := range orders {
@@ -1109,13 +1117,16 @@ func TestTableOrders(t *testing.T) {
 	defer fake.Close()
 	baseAPI = fake.URL
 	l := NewLabels(store, NewCallLog(store.dir))
-	if got, err := l.Orders.Lookup("kontr_g", now); err != nil || got != "501" {
+	if got, err := l.Orders.Lookup("kontr_g", now); err != nil || got != "777" {
 		t.Fatalf("KONTR_G: %q %v", got, err)
 	}
 	if got, _ := l.Orders.Lookup("KONTR_A", now); got != "" {
 		t.Fatalf("KONTR_A za stare: %q", got)
 	}
-	if calls > 12 {
+	if got := l.Orders.last["KONTR_G"]; got.Order != "777" {
+		t.Fatalf("ostatnie: %+v", got)
+	}
+	if calls > 14 {
 		t.Fatalf("za duzo zapytan: %d", calls)
 	}
 }
