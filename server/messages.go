@@ -341,6 +341,46 @@ func (h *Hub) TakeRequest(id, foremanID string) error {
 	return h.takeRequestLocked(id, foremanID)
 }
 
+// RequestDone: prośba stołu załatwiona (np. brygadzista wydrukował etykietę na ten stół) –
+// znika z tabletu i z list brygadzistów od razu, bez czekania 3 min.
+func (h *Hub) RequestDone(station, foremanID, how string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.requestDoneLocked(station, "", foremanID, how)
+}
+
+// RequestDoneID: „Załatwione” z panelu brygadzisty dla dowolnej prośby.
+func (h *Hub) RequestDoneID(id, foremanID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for st, r := range h.requests {
+		if r.ID == id {
+			h.requestDoneLocked(st, id, foremanID, "panel")
+			return nil
+		}
+	}
+	return errors.New("Prośba już zamknięta")
+}
+
+// requestDoneLocked: id = "" – dowolna prośba stołu; foremanID = "" – zamknięcie ze stołu.
+func (h *Hub) requestDoneLocked(station, id, foremanID, how string) bool {
+	r := h.requests[station]
+	if r == nil || (id != "" && r.ID != id) {
+		return false
+	}
+	delete(h.requests, station)
+	if r.TakenAt.IsZero() {
+		h.toForemen(map[string]any{"t": "req_cancel", "id": r.ID})
+	}
+	name := ""
+	if foremanID != "" {
+		name = h.store.WorkerName(foremanID)
+	}
+	h.calls.Write("prosba_zalatwiona", foremanID, name, station, how)
+	h.toStation(station, reqStateMsg(nil))
+	return true
+}
+
 // expireMessagesLocked: wygasanie wezwań stołów i próśb (wywoływane co 5 s).
 func (h *Hub) expireMessagesLocked(now time.Time) bool {
 	for st, t := range h.tableCalls {

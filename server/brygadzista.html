@@ -163,11 +163,13 @@ function renderMessages(d){
       h+='<div class="req'+(r.takenBy?' taken':'')+'"><div class="grow"><b>Podejdź do '+esc(r.station)+' – '+esc(r.reason)+'</b>'+(r.typed?' <span class="tag">wpisane</span>':'')
         +'<div class="out">'+(r.takenBy?'Przyjął: '+esc(r.takenBy)+' · '+hhmm(Date.parse(r.takenAt)):'czeka '+ago(d.now-at))+'</div></div>'
         +(!r.takenBy&&d.me?'<button class="act" data-take="'+esc(r.id)+'">Biorę</button>':'')
+        +(d.me?' <button class="per" data-done="'+esc(r.id)+'">Załatwione</button>':'')
         +(d.me?' <button class="per" data-label="'+esc(r.station)+'" data-order="'+esc(r.order||'')+'">Drukuj etykietę</button>':'')+'</div>';
     }
   }
   document.getElementById('prosby').innerHTML=h;
   document.querySelectorAll('[data-take]').forEach(b=>b.onclick=()=>act({a:'biore',id:b.dataset.take}));
+  document.querySelectorAll('[data-done]').forEach(b=>b.onclick=()=>act({a:'zalatwione',id:b.dataset.done}));
   document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>{const st=document.getElementById('etStol'),z=document.getElementById('etZam');st.value=b.dataset.label;if(b.dataset.order)z.value=b.dataset.order;document.getElementById('etykiety').scrollIntoView({behavior:'smooth'});z.focus();if(b.dataset.order)document.getElementById('etForm').requestSubmit()});
   const et=document.getElementById('etykiety');et.hidden=!d.me;
   const dl=document.getElementById('etStoly'),names=d.tablets.filter(t=>t.station).map(t=>t.station);

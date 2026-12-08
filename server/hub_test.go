@@ -921,6 +921,21 @@ func TestMessages(t *testing.T) {
 	if _, rq := hub.Messages(); len(rq) == 0 || rq[0].Order != "987654" || rq[0].Labels != 3 {
 		t.Fatalf("prosba etykiety: %+v", rq)
 	}
+	// 1.5.2: „Załatwione” ze stołu i z panelu zamyka prośbę od razu
+	tab.send(map[string]any{"t": "request", "reason": "Awaria"})
+	d1 := tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "Awaria" })
+	tab.send(map[string]any{"t": "request_done", "id": d1["id"]})
+	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+	jan.wait("req_cancel", func(m map[string]any) bool { return m["id"] == d1["id"] })
+	tab.send(map[string]any{"t": "request", "reason": "Awaria"})
+	d2 := tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "Awaria" })
+	if _, m := action(url.Values{"a": {"zalatwione"}, "id": {d2["id"].(string)}}, true, srv.URL); m["ok"] != true {
+		t.Fatalf("zalatwione z panelu: %v", m)
+	}
+	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+	if ev, _ := os.ReadFile(filepath.Join(store.dir, "zdarzenia-"+time.Now().Format("2006-01")+".csv")); !strings.Contains(string(ev), "prosba_zalatwiona") {
+		t.Fatal("brak zdarzenia prosba_zalatwiona")
+	}
 	// tekst wpisany + anulowanie
 	tab.send(map[string]any{"t": "request", "text": "  skaner   nie czyta  "})
 	st = tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "skaner nie czyta" })

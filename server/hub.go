@@ -618,6 +618,10 @@ func (h *Hub) handleTablet(c *Client, m inMsg) {
 		}
 	case "request_cancel":
 		h.cancelRequestLocked(c, m.ID)
+	case "request_done": // 1.5.2: stół potwierdza „Załatwione”
+		if c.Station != "" {
+			h.requestDoneLocked(c.Station, m.ID, "", "stół")
+		}
 	case "cancel":
 		s := h.sessions[m.Worker]
 		if s != nil && s.Call != nil && s.Call.Station == c.Station {
