@@ -273,9 +273,13 @@ class LinkService : Service() {
             }
             "tcall_cancel" -> if (AppState.tableCall?.id == m.optString("id")) stopTableCall()
             "reasons" -> {
-                val arr = m.optJSONArray("req")
-                val list = mutableListOf<String>()
-                if (arr != null) for (i in 0 until arr.length()) list.add(arr.optString(i))
+                // ≥1.5.1: "types" z polami; starszy serwer: tylko "req"
+                val list = mutableListOf<ReqType>()
+                val types = m.optJSONArray("types")
+                if (types != null) for (i in 0 until types.length()) {
+                    val o = types.optJSONObject(i) ?: continue
+                    list.add(ReqType(o.optString("name"), o.optBoolean("count"), o.optBoolean("order")))
+                } else m.optJSONArray("req")?.let { a -> for (i in 0 until a.length()) list.add(ReqType(a.optString(i), false, false)) }
                 AppState.update { requestReasons = list }
             }
             "req_state" -> {

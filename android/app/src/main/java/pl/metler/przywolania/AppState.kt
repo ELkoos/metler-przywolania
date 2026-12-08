@@ -34,7 +34,7 @@ object AppState {
     var goingTo: String = ""                             // terminal: stół, do którego pracownik idzie (po "IDĘ")
     var goingUntil: Long = 0                             // do kiedy pokazywać "Idziesz do" (czas lokalny, ms)
     var tableCall: TableCallInfo? = null                 // tablet: wezwanie osoby przy stole
-    var requestReasons: List<String> = emptyList()       // tablet: gotowe prośby (z panelu admina)
+    var requestReasons: List<ReqType> = emptyList()       // tablet: gotowe prośby (z panelu admina)
     var myRequest: MyRequest? = null                     // tablet: prośba wysłana z tego stołu
     var requests: List<ReqInfo> = emptyList()            // terminal brygadzisty: prośby ze stołów
     var toast: String = ""
@@ -54,3 +54,6 @@ object AppState {
 
     fun takeToast(): String { val t = toast; toast = ""; return t }
 }
+
+/** Prośba ze stołu z listy w panelu; count = przyciski ilości, order = pole nr zamówienia Base. */
+data class ReqType(val name: String, val count: Boolean, val order: Boolean)

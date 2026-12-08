@@ -48,7 +48,7 @@ type Config struct {
 
 var (
 	defaultCallReasons    = []string{"Podejdź po instrukcje", "Zmiana stanowiska", "Pilne zamówienie", "Rozmowa"}
-	defaultRequestReasons = []string{"Awaria", "Brak etykiety", "Wyjaśnienie", "Problem z towarem"}
+	defaultRequestReasons = []string{"Potrzebna etykieta [ilość] [zamówienie]", "Awaria", "Wyjaśnienie", "Problem z towarem"}
 )
 
 const (
@@ -464,7 +464,7 @@ func ParseReasons(text string) ([]string, error) {
 		if l == "" || seen[strings.ToLower(l)] {
 			continue
 		}
-		if len([]rune(l)) > maxReasonLen {
+		if len([]rune(ParseReqType(l).Name)) > maxReasonLen {
 			return nil, errors.New("Powód „" + l + "” jest za długi (max " + strconv.Itoa(maxReasonLen) + " znaków)")
 		}
 		seen[strings.ToLower(l)] = true
@@ -487,6 +487,49 @@ func (s *Store) SetReasons(call, req []string) error {
 	}
 	s.Config = cfg
 	return nil
+}
+
+// ReqType: prośba ze stołu z listy w panelu. Znaczniki na końcu wiersza dodają pola na tablecie:
+// „[ilość]” – przyciski 1–10, „[zamówienie]” – pole na nr zamówienia Base (opcjonalne).
+// Przykład: „Potrzebna etykieta [ilość] [zamówienie]”.
+type ReqType struct {
+	Name  string `json:"name"`
+	Count bool   `json:"count,omitempty"`
+	Order bool   `json:"order,omitempty"`
+}
+
+var reqTags = map[string]func(*ReqType){
+	"[ilość]":      func(t *ReqType) { t.Count = true },
+	"[ilosc]":      func(t *ReqType) { t.Count = true },
+	"[zamówienie]": func(t *ReqType) { t.Order = true },
+	"[zamowienie]": func(t *ReqType) { t.Order = true },
+}
+
+func ParseReqType(line string) ReqType {
+	var t ReqType
+	f := strings.Fields(line)
+	for len(f) > 0 {
+		set, ok := reqTags[strings.ToLower(f[len(f)-1])]
+		if !ok {
+			break
+		}
+		set(&t)
+		f = f[:len(f)-1]
+	}
+	t.Name = strings.Join(f, " ")
+	return t
+}
+
+// ReqTypes: prośby ze stołu z polami.
+func (s *Store) ReqTypes() []ReqType {
+	_, req := s.Reasons()
+	out := make([]ReqType, 0, len(req))
+	for _, l := range req {
+		if t := ParseReqType(l); t.Name != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func hasReason(list []string, r string) bool {

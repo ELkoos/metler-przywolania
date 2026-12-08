@@ -171,8 +171,11 @@ class TabletActivity : Activity() {
     private fun pickRequest() {
         val box = vbox(16)
         var dlg: AlertDialog? = null
-        for (reason in AppState.requestReasons) {
-            box.addView(bigButton(reason, C.AMBER, C.TEXT) { sendRequest(reason, ""); dlg?.dismiss() }, lp(top = dp(8)))
+        for (rt in AppState.requestReasons) {
+            box.addView(bigButton(rt.name, C.AMBER, C.TEXT) {
+                dlg?.dismiss()
+                if (rt.count || rt.order) fieldsRequest(rt) else sendRequest(rt.name, "")
+            }, lp(top = dp(8)))
         }
         box.addView(bigButton("Wpisz tekst…", C.GREY_BG, C.TEXT) { dlg?.dismiss(); typeRequest() }, lp(top = dp(16)))
         dlg = AlertDialog.Builder(this)
@@ -180,6 +183,60 @@ class TabletActivity : Activity() {
             .setView(ScrollView(this).apply { addView(box) })
             .setNegativeButton("Zamknij", null)
             .show()
+    }
+
+    // Prośba z polami (1.5.1), np. „Potrzebna etykieta”: ilość 1–10 i/lub nr zamówienia Base (opcjonalny)
+    private fun fieldsRequest(rt: ReqType) {
+        val box = vbox(16)
+        var count = 0
+        val buttons = mutableListOf<android.widget.Button>()
+        fun mark() = buttons.forEachIndexed { i, b ->
+            b.background = rounded(if (i + 1 == count) C.NAVY else C.GREY_BG, dp(10).toFloat())
+            b.setTextColor(if (i + 1 == count) android.graphics.Color.WHITE else C.TEXT)
+        }
+        box.addView(text(rt.name, 22f, true))
+        if (rt.count) {
+            box.addView(text("Ile?", 20f, true), lp(top = dp(12)))
+            for (row in 0 until 2) {
+                val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                for (k in 1..5) {
+                    val n = row * 5 + k
+                    val b = bigButton(n.toString(), C.GREY_BG, C.TEXT) { count = n; mark() }
+                    buttons += b
+                    line.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+                }
+                box.addView(line, lp(top = dp(4)))
+            }
+            mark()
+        }
+        val order = android.widget.EditText(this).apply {
+            hint = "nr zamówienia (opcjonalnie)"; textSize = 24f
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(android.text.InputFilter.LengthFilter(12))
+        }
+        if (rt.order) {
+            box.addView(text("Numer zamówienia Base", 20f, true), lp(top = dp(16)))
+            box.addView(order, lp())
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Brygadzista, podejdź do ${prefs.station}:")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Wyślij", null)
+            .setNegativeButton("Anuluj", null)
+            .show()
+        // własna obsługa „Wyślij”, żeby okno nie znikało przy brakach
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val o = order.text.toString().filter { it.isDigit() }
+            if (rt.count && count == 0) {
+                Toast.makeText(this, "Wybierz ilość", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val msg = JSONObject().put("t", "request").put("reason", rt.name)
+            if (rt.count) msg.put("labels", count)
+            if (o.isNotEmpty()) msg.put("order", o)
+            if (!LinkService.send(msg)) Toast.makeText(this, "Brak połączenia z serwerem", Toast.LENGTH_LONG).show()
+            dlg.dismiss()
+        }
     }
 
     private fun typeRequest() {

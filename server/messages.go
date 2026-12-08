@@ -31,10 +31,27 @@ type Request struct {
 	ID      string    `json:"id"`
 	Station string    `json:"station"`
 	Reason  string    `json:"reason"`
-	Typed   bool      `json:"typed,omitempty"` // tekst wpisany na tablecie
+	Typed   bool      `json:"typed,omitempty"`  // tekst wpisany na tablecie
+	Labels  int       `json:"labels,omitempty"` // "Potrzebna etykieta": ile sztuk
+	Order   string    `json:"order,omitempty"`  // "Potrzebna etykieta": nr zamówienia Base
 	At      time.Time `json:"at"`
 	TakenBy string    `json:"takenBy,omitempty"` // nazwa brygadzisty
 	TakenAt time.Time `json:"takenAt,omitzero"`
+}
+
+const maxLabels = 20 // górna granica „[ilość]” (tablet pokazuje 1–10)
+
+// validOrder: nr zamówienia Base – same cyfry, 1–12 znaków.
+func validOrder(s string) bool {
+	if len(s) == 0 || len(s) > 12 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // tabletKnowsMessages: aplikacja tabletu/terminala od 1.5.0 obsługuje wezwania stołu i prośby.
@@ -227,20 +244,45 @@ func (h *Hub) tableAckLocked(c *Client, id string) {
 
 // ---- prośby ze stołu ----
 
-func (h *Hub) newRequestLocked(c *Client, reason, text string) error {
+func (h *Hub) newRequestLocked(c *Client, reason, text string, labels int, order string) error {
 	if c.Station == "" {
 		return errors.New("Tablet nie ma przypisanego stołu (panel serwera)")
 	}
 	typed := false
-	if t := strings.Join(strings.Fields(text), " "); t != "" {
+	order = strings.TrimSpace(order)
+	if t := strings.Join(strings.Fields(text), " "); t != "" && reason == "" {
 		if len([]rune(t)) > maxFreeText {
 			return fmt.Errorf("Tekst za długi (max %d znaków)", maxFreeText)
 		}
-		reason, typed = t, true
+		reason, typed, labels, order = t, true, 0, ""
 	} else {
-		_, req := h.store.Reasons()
-		if !hasReason(req, reason) {
+		var rt *ReqType
+		for _, x := range h.store.ReqTypes() {
+			if x.Name == reason {
+				rt = &x
+				break
+			}
+		}
+		if rt == nil {
 			return errors.New("Nieznany powód prośby")
+		}
+		if !rt.Count {
+			labels = 0
+		} else if labels < 1 || labels > maxLabels {
+			return fmt.Errorf("Wybierz ilość (od 1 do %d)", maxLabels)
+		}
+		if !rt.Order {
+			order = ""
+		} else if order != "" && !validOrder(order) {
+			return errors.New("Numer zamówienia Base: same cyfry")
+		} else if order == "" && h.labels != nil {
+			order = h.labels.Orders.Current(c.Station) // ostatnie spakowane zamówienie stołu (dziennik Base)
+		}
+		if labels > 0 {
+			reason += fmt.Sprintf(": %d szt.", labels)
+		}
+		if order != "" {
+			reason += ", zam. " + order
 		}
 	}
 	// nowa prośba zastępuje poprzednią z tego stołu
@@ -248,7 +290,7 @@ func (h *Hub) newRequestLocked(c *Client, reason, text string) error {
 		h.toForemen(map[string]any{"t": "req_cancel", "id": old.ID})
 		h.calls.Write("prosba_anulowana", "", "", old.Station, "zastąpiona nową")
 	}
-	r := &Request{ID: newID(), Station: c.Station, Reason: reason, Typed: typed, At: time.Now()}
+	r := &Request{ID: newID(), Station: c.Station, Reason: reason, Typed: typed, Labels: labels, Order: order, At: time.Now()}
 	h.requests[c.Station] = r
 	n := h.toForemen(reqMsg(r))
 	info := reason
@@ -341,8 +383,15 @@ func (h *Hub) Messages() (tcalls []TableCall, reqs []Request) {
 }
 
 func (h *Hub) reasonsMsg() map[string]any {
-	_, req := h.store.Reasons()
-	return map[string]any{"t": "reasons", "req": req}
+	// "req": same nazwy bez pól (tablety 1.5.0), "types": nazwy z polami (tablety ≥1.5.1)
+	types := h.store.ReqTypes()
+	plain := []string{}
+	for _, t := range types {
+		if !t.Count && !t.Order {
+			plain = append(plain, t.Name)
+		}
+	}
+	return map[string]any{"t": "reasons", "req": plain, "types": types}
 }
 
 // ReasonsChanged: nowa lista próśb trafia od razu na tablety.

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
+	stdraw "image/draw"
 	"io"
 	"net"
 	"net/http"
@@ -22,6 +24,9 @@ import (
 	"time"
 
 	"golang.org/x/image/draw"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -63,11 +68,13 @@ type Labels struct {
 	client  *http.Client
 	render  func(data []byte, ext string) (image.Image, error)
 	sendRaw func(addr string, data []byte) error
+	Orders  *TableOrders // bieżące zamówienie stołu z dziennika Base
 }
 
 func NewLabels(store *Store, calls *CallLog) *Labels {
 	l := &Labels{store: store, calls: calls, path: filepath.Join(store.dir, "wydrukowane-etykiety.json"), done: map[string]printRecord{},
 		client: &http.Client{Timeout: 30 * time.Second}}
+	l.Orders = NewTableOrders(l)
 	l.render = renderLabel
 	l.sendRaw = sendRaw
 	if b, err := os.ReadFile(l.path); err == nil {
@@ -106,15 +113,32 @@ func (l *Labels) base(method string, params any, out any) error {
 	return json.Unmarshal(body, out)
 }
 
+// flexInt: liczba z Base, która przychodzi jako liczba albo jako tekst ("123"); pusty tekst lub null = 0.
+type flexInt int64
+
+func (f *flexInt) UnmarshalJSON(b []byte) error {
+	t := strings.Trim(strings.TrimSpace(string(b)), `"`)
+	if t == "" || t == "null" {
+		*f = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		return fmt.Errorf("Base: niepoprawna liczba %s", b)
+	}
+	*f = flexInt(n)
+	return nil
+}
+
 // Packages: przesyłki zamówienia z Base (tylko odczyt).
 func (l *Labels) Packages(orderID int64) ([]Package, error) {
 	var r struct {
 		Packages []struct {
-			PackageID        int64  `json:"package_id"`
-			CourierPackageNr string `json:"courier_package_nr"`
-			CourierCode      string `json:"courier_code"`
-			CourierOtherName string `json:"courier_other_name"`
-			TrackingStatus   int    `json:"tracking_status"`
+			PackageID        flexInt `json:"package_id"`
+			CourierPackageNr string  `json:"courier_package_nr"`
+			CourierCode      string  `json:"courier_code"`
+			CourierOtherName string  `json:"courier_other_name"`
+			TrackingStatus   flexInt `json:"tracking_status"`
 		} `json:"packages"`
 	}
 	if err := l.base("getOrderPackages", map[string]any{"order_id": orderID}, &r); err != nil {
@@ -128,8 +152,8 @@ func (l *Labels) Packages(orderID int64) ([]Package, error) {
 		if p.CourierOtherName != "" {
 			name += " " + p.CourierOtherName
 		}
-		pk := Package{ID: p.PackageID, Number: p.CourierPackageNr, Courier: name, Tracking: p.TrackingStatus}
-		if rec, ok := l.done[strconv.FormatInt(p.PackageID, 10)]; ok {
+		pk := Package{ID: int64(p.PackageID), Number: p.CourierPackageNr, Courier: name, Tracking: int(p.TrackingStatus)}
+		if rec, ok := l.done[strconv.FormatInt(int64(p.PackageID), 10)]; ok {
 			pk.Printed = rec.At.Format("02.01 15:04") + " " + rec.Station + " (" + rec.By + ")"
 		}
 		out = append(out, pk)
@@ -304,4 +328,75 @@ func PrintersText(m map[string]string) string {
 		b.WriteString(k + " " + m[k] + "\n")
 	}
 	return b.String()
+}
+
+// TestPrint: próbna etykieta 100×150 mm na drukarce stołu – ta sama droga co etykiety z Base
+// (obraz → obrót wg ustawienia → TSPL BITMAP → port 9100). Strzałka „GORA” pokazuje górę
+// etykiety: jeśli wyjdzie do góry nogami, przełącz „Obracaj etykietę o 180°”.
+func (l *Labels) TestPrint(station, by string) error {
+	station = NormalizeStation(station)
+	ip := l.store.Printer(station)
+	if ip == "" {
+		return errors.New("Stół " + station + " nie ma przypisanej drukarki")
+	}
+	img := testLabelImage([]string{"TEST ETYKIETY", station, ip, time.Now().Format("02.01.2006 15:04"), "PRZYWOLANIA " + version})
+	if err := l.sendRaw(net.JoinHostPort(ip, "9100"), tsplBitmap(img, l.store.LabelRotate())); err != nil {
+		return errors.New("Drukarka " + ip + ": " + err.Error())
+	}
+	l.calls.Write("etykieta", "", by, station, "test etykiety")
+	return nil
+}
+
+// testLabelImage: ramka, strzałka w górę z napisem GORA, linie tekstu (ASCII, czcionka 7×13 powiększona).
+func testLabelImage(lines []string) image.Image {
+	img := image.NewGray(image.Rect(0, 0, labelW, labelH))
+	white, black := color.Gray{255}, color.Gray{0}
+	stdraw.Draw(img, img.Bounds(), image.NewUniform(white), image.Point{}, stdraw.Src)
+	fill := func(x0, y0, x1, y1 int) {
+		stdraw.Draw(img, image.Rect(x0, y0, x1, y1), image.NewUniform(black), image.Point{}, stdraw.Src)
+	}
+	// ramka 8 punktów (1 mm) od krawędzi
+	fill(8, 8, labelW-8, 20)
+	fill(8, labelH-20, labelW-8, labelH-8)
+	fill(8, 8, 20, labelH-8)
+	fill(labelW-20, 8, labelW-8, labelH-8)
+	// strzałka w górę
+	cx := labelW / 2
+	for y := 60; y < 200; y++ {
+		half := (y - 60) / 2
+		fill(cx-half, y, cx+half, y+1)
+	}
+	fill(cx-30, 200, cx+30, 300)
+	text := func(s string, y, scale int) {
+		w := len(s) * 7 * scale
+		small := image.NewGray(image.Rect(0, 0, len(s)*7, 13))
+		stdraw.Draw(small, small.Bounds(), image.NewUniform(white), image.Point{}, stdraw.Src)
+		d := font.Drawer{Dst: small, Src: image.NewUniform(black), Face: basicfont.Face7x13, Dot: fixed.P(0, 10)}
+		d.DrawString(s)
+		x0 := (labelW - w) / 2
+		draw.NearestNeighbor.Scale(img, image.Rect(x0, y, x0+w, y+13*scale), small, small.Bounds(), draw.Over, nil)
+	}
+	text("GORA", 320, 8)
+	y := 500
+	for i, s := range lines {
+		sc := 5
+		if i == 0 {
+			sc = 7
+		}
+		if len(s)*7*sc > labelW-60 {
+			sc = (labelW - 60) / (len(s) * 7)
+		}
+		text(s, y, sc)
+		y += 13*sc + 40
+	}
+	return img
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return naturalLess(keys[i], keys[j]) })
+	return keys
 }

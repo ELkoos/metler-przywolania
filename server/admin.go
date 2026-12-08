@@ -102,7 +102,7 @@ func sameOrigin(r *http.Request) bool {
 func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 	hub := h
 	mux.HandleFunc("/admin", requireAdmin(store, func(w http.ResponseWriter, r *http.Request) {
-		msg := ""
+		msg, msgOK := "", false
 		if r.Method == http.MethodPost {
 			_ = r.ParseForm()
 			var err error
@@ -144,6 +144,10 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 					http.Redirect(w, r, "/admin#tablety", http.StatusSeeOther)
 					return
 				}
+			case "labeltest":
+				if err = h.labels.TestPrint(r.FormValue("station"), "admin"); err == nil {
+					msg = "Wysłano test etykiety na " + NormalizeStation(r.FormValue("station"))
+				}
 			case "delete":
 				err = store.Delete(r.FormValue("id"))
 			case "station":
@@ -156,6 +160,8 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			}
 			if err != nil {
 				msg = err.Error()
+			} else if msg != "" {
+				msgOK = true // komunikat sukcesu (np. test etykiety) – bez przekierowania
 			} else {
 				h.WorkersChanged()
 				http.Redirect(w, r, "/admin", http.StatusSeeOther)
@@ -173,8 +179,10 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			"HasToken":      store.BaseToken() != "",
 			"Printers":      PrintersText(store.Printers()),
 			"Rotate":        store.LabelRotate(),
+			"PrinterNames":  sortedKeys(store.Printers()),
 			"ReqReasons":    strings.Join(reqR, "\n"),
 			"Msg":           msg,
+			"MsgOK":         msgOK,
 			"Version":       version,
 		})
 	}))
