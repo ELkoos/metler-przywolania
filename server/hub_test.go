@@ -955,7 +955,7 @@ func TestLabels(t *testing.T) {
 		calls = append(calls, r.FormValue("method")+" "+r.FormValue("parameters"))
 		switch r.FormValue("method") {
 		case "getOrderPackages":
-			io.WriteString(w, `{"status":"SUCCESS","packages":[{"package_id":11,"courier_package_nr":"620A","courier_code":"paczkomaty","courier_other_name":"inpost_smart"},{"package_id":12,"courier_package_nr":"620B","courier_code":"paczkomaty"}]}`)
+			io.WriteString(w, `{"status":"SUCCESS","packages":[{"package_id":11,"courier_package_nr":"620A","courier_code":"paczkomaty","courier_other_name":"inpost_smart"},{"package_id":"12","courier_package_nr":"620B","courier_code":"paczkomaty","tracking_status":"1"}]}`)
 		case "getLabel":
 			io.WriteString(w, `{"status":"SUCCESS","extension":"pdf","label":"`+base64.StdEncoding.EncodeToString([]byte("%PDF"))+`"}`)
 		default:

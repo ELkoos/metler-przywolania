@@ -106,15 +106,32 @@ func (l *Labels) base(method string, params any, out any) error {
 	return json.Unmarshal(body, out)
 }
 
+// flexInt: liczba z Base, która przychodzi jako liczba albo jako tekst ("123"); pusty tekst lub null = 0.
+type flexInt int64
+
+func (f *flexInt) UnmarshalJSON(b []byte) error {
+	t := strings.Trim(strings.TrimSpace(string(b)), `"`)
+	if t == "" || t == "null" {
+		*f = 0
+		return nil
+	}
+	n, err := strconv.ParseInt(t, 10, 64)
+	if err != nil {
+		return fmt.Errorf("Base: niepoprawna liczba %s", b)
+	}
+	*f = flexInt(n)
+	return nil
+}
+
 // Packages: przesyłki zamówienia z Base (tylko odczyt).
 func (l *Labels) Packages(orderID int64) ([]Package, error) {
 	var r struct {
 		Packages []struct {
-			PackageID        int64  `json:"package_id"`
-			CourierPackageNr string `json:"courier_package_nr"`
-			CourierCode      string `json:"courier_code"`
-			CourierOtherName string `json:"courier_other_name"`
-			TrackingStatus   int    `json:"tracking_status"`
+			PackageID        flexInt `json:"package_id"`
+			CourierPackageNr string  `json:"courier_package_nr"`
+			CourierCode      string  `json:"courier_code"`
+			CourierOtherName string  `json:"courier_other_name"`
+			TrackingStatus   flexInt `json:"tracking_status"`
 		} `json:"packages"`
 	}
 	if err := l.base("getOrderPackages", map[string]any{"order_id": orderID}, &r); err != nil {
@@ -128,8 +145,8 @@ func (l *Labels) Packages(orderID int64) ([]Package, error) {
 		if p.CourierOtherName != "" {
 			name += " " + p.CourierOtherName
 		}
-		pk := Package{ID: p.PackageID, Number: p.CourierPackageNr, Courier: name, Tracking: p.TrackingStatus}
-		if rec, ok := l.done[strconv.FormatInt(p.PackageID, 10)]; ok {
+		pk := Package{ID: int64(p.PackageID), Number: p.CourierPackageNr, Courier: name, Tracking: int(p.TrackingStatus)}
+		if rec, ok := l.done[strconv.FormatInt(int64(p.PackageID), 10)]; ok {
 			pk.Printed = rec.At.Format("02.01 15:04") + " " + rec.Station + " (" + rec.By + ")"
 		}
 		out = append(out, pk)
