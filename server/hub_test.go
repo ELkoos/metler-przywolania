@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -1074,5 +1075,38 @@ func TestTableOrders(t *testing.T) {
 	}
 	if _, st := l.Orders.Snapshot(); !strings.HasPrefix(st, "działa") {
 		t.Fatalf("stan: %s", st)
+	}
+}
+
+func TestLabelTestPrint(t *testing.T) {
+	store, _, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.SetLabels("", false, map[string]string{"KONTR_G": "192.168.0.156"}, true)
+	l := NewLabels(store, NewCallLog(store.dir))
+	var addr string
+	var job []byte
+	l.sendRaw = func(a string, d []byte) error { addr, job = a, d; return nil }
+	if err := l.TestPrint("kontr_x", "admin"); err == nil {
+		t.Fatal("stol bez drukarki")
+	}
+	if err := l.TestPrint("kontr_g", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if addr != "192.168.0.156:9100" || !bytes.HasPrefix(job, []byte("CLS\r\nBITMAP 0,0,100,1200,0,")) || !bytes.HasSuffix(job, []byte("PRINT 1\r\n")) {
+		t.Fatalf("zadanie: %s %q", addr, job[:40])
+	}
+	img := testLabelImage([]string{"TEST ETYKIETY", "KONTR_G"})
+	black := 0
+	for y := 0; y < labelH; y += 4 {
+		for x := 0; x < labelW; x += 4 {
+			if img.(*image.Gray).GrayAt(x, y).Y < 128 {
+				black++
+			}
+		}
+	}
+	if black < 2000 {
+		t.Fatalf("pusta etykieta testowa: %d", black)
 	}
 }

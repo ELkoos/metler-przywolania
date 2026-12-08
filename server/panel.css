@@ -33,6 +33,7 @@ button.main:hover{background:#3a3a3d}
 button.danger{color:#b00020;border-color:#efb4bd}
 button.danger:hover{background:#fde8e8}
 .err{background:#fde8e8;border:1px solid #f5b5b5;padding:10px 12px;border-radius:8px;margin-bottom:12px}
+main>.ok{background:#e6f6ea;border:1px solid #9fd3b0;padding:10px 12px;border-radius:8px;margin-bottom:12px}
 .st{display:inline-block;padding:2px 8px;border-radius:10px;font-size:13px}
 .dostepny{background:#d9f2e1}.brak_polaczenia{background:#e5e5e5}.wezwany{background:#ffe7b3}.brak_odpowiedzi{background:#ffc9c9}.idzie{background:#cfe3ff}
 code{background:#eef0f6;padding:2px 6px;border-radius:4px;font-size:14px}

@@ -23,7 +23,7 @@
 </div></header>
 
 <main>
-{{if .Msg}}<div class="err">{{.Msg}}</div>{{end}}
+{{if .Msg}}<div class="{{if .MsgOK}}ok{{else}}err{{end}}">{{.Msg}}</div>{{end}}
 <div id="alerty"></div>
 
 <section class="tab on" id="tab-podglad">
@@ -113,6 +113,12 @@
 <label><input type="checkbox" name="rotate" value="1"{{if .Rotate}} checked{{end}}> Obracaj etykietę o 180° (drukarki Qoltec w trybie TSC drukują inaczej do góry nogami)</label><br>
 <button class="main">Zapisz</button>
 </form>
+{{if .PrinterNames}}<form method="post" action="/admin#tablety" class="inline" style="margin-top:12px">
+<input type="hidden" name="action" value="labeltest">
+<label>Test etykiety na stole <select name="station">{{range .PrinterNames}}<option>{{.}}</option>{{end}}</select></label>
+<button>Drukuj test</button>
+</form>
+<p class="hint" style="margin:4px 0 0">Próbna etykieta z ramką, strzałką „GORA”, nazwą stołu, adresem drukarki i godziną. Strzałka ma wskazywać górę etykiety; jeśli jest odwrotnie, zmień „Obracaj etykietę o 180°”.</p>{{end}}
 <p class="hint" style="margin:8px 0 0">Serwer tylko czyta przesyłki zamówienia z Base (getOrderPackages, getLabel) i nic w Base nie tworzy. Etykieta 100×150 mm, wydruk na porcie 9100 poleceniem TSPL. Token jest zapisany tylko w config.json na serwerze.</p>
 </div>
 </section>
