@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -795,7 +797,7 @@ func TestMessages(t *testing.T) {
 	jan := term("T2", "Jan Brygadzista", "1111", "1.5.0")
 	ola := term("T3", "Ola Brygadzista", "", "1.5.0")
 	tab := dial(t, srv.URL, url.Values{"role": {"tablet"}, "key": {key}, "station": {"KONTR_C"}, "device": {"A"}, "ver": {"1.5.0"}})
-	tab.wait("reasons", func(m map[string]any) bool { return len(m["req"].([]any)) == 4 })
+	tab.wait("reasons", func(m map[string]any) bool { return len(m["req"].([]any)) == 3 && len(m["types"].([]any)) == 4 })
 	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
 	old := dial(t, srv.URL, url.Values{"role": {"tablet"}, "key": {key}, "station": {"KONTR_D"}, "device": {"B"}, "ver": {"1.4.0"}})
 	old.wait("state", nil)
@@ -880,10 +882,10 @@ func TestMessages(t *testing.T) {
 	if s := tab.wait("req_state", nil); s["error"] == nil {
 		t.Fatalf("zly powod prosby: %v", s)
 	}
-	tab.send(map[string]any{"t": "request", "reason": "Brak etykiety"})
+	tab.send(map[string]any{"t": "request", "reason": "Awaria"})
 	st := tab.wait("req_state", func(m map[string]any) bool { return m["id"] != "" })
 	r := jan.wait("req", nil)
-	if r["station"] != "KONTR_C" || r["reason"] != "Brak etykiety" || r["id"] != st["id"] {
+	if r["station"] != "KONTR_C" || r["reason"] != "Awaria" || r["id"] != st["id"] {
 		t.Fatalf("req: %v", r)
 	}
 	// Ola kończy przerwę: dostaje otwartą prośbę
@@ -899,6 +901,24 @@ func TestMessages(t *testing.T) {
 	// druga osoba nie może przyjąć
 	if _, m := action(url.Values{"a": {"biore"}, "id": {r["id"].(string)}}, true, srv.URL); m["ok"] != false {
 		t.Fatalf("podwojne przyjecie: %v", m)
+	}
+	// „Potrzebna etykieta [ilość] [zamówienie]” (1.5.1): walidacja i treść
+	tab.send(map[string]any{"t": "request", "reason": "Potrzebna etykieta", "labels": 3, "order": "12a"})
+	if s := tab.wait("req_state", nil); s["error"] == nil {
+		t.Fatalf("zly nr zamowienia: %v", s)
+	}
+	tab.send(map[string]any{"t": "request", "reason": "Potrzebna etykieta", "order": "123"})
+	if s := tab.wait("req_state", nil); s["error"] == nil {
+		t.Fatalf("bez ilosci: %v", s)
+	}
+	tab.send(map[string]any{"t": "request", "reason": "Potrzebna etykieta", "labels": 2})
+	tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "Potrzebna etykieta: 2 szt." })
+	tab.send(map[string]any{"t": "request", "reason": "Potrzebna etykieta", "labels": 3, "order": " 987654 "})
+	want := "Potrzebna etykieta: 3 szt., zam. 987654"
+	tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == want })
+	jan.wait("req", func(m map[string]any) bool { return m["reason"] == want })
+	if _, rq := hub.Messages(); len(rq) == 0 || rq[0].Order != "987654" || rq[0].Labels != 3 {
+		t.Fatalf("prosba etykiety: %+v", rq)
 	}
 	// tekst wpisany + anulowanie
 	tab.send(map[string]any{"t": "request", "text": "  skaner   nie czyta  "})
@@ -1010,5 +1030,49 @@ func TestLabels(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(calls, "|"), `getLabel {"courier_code":"paczkomaty","package_id":12}`) {
 		t.Fatalf("getLabel: %v", calls)
+	}
+}
+
+func TestTableOrders(t *testing.T) {
+	for in, want := range map[string]string{
+		"PI 1194860/MAG/2026|Kontr_G":          "KONTR_G",
+		"PI 1192762/MAG/2026|Kontr_X|GAB_A":    "KONTR_X",
+		"FWSTO-OSS 193277/MAG/2026|K_MASZYNA1": "",
+		"PI 1192765/MAG/2026":                  "",
+	} {
+		if got := StationFromField(in); got != want {
+			t.Errorf("%q: %q, chce %q", in, got, want)
+		}
+	}
+	store, _, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = store.SetLabels("tok", false, map[string]string{}, true)
+	now := time.Now()
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		switch r.FormValue("method") {
+		case "getJournalList":
+			fmt.Fprintf(w, `{"status":"SUCCESS","logs":[{"log_id":"7","order_id":"501","log_type":18,"date":%d},{"log_id":8,"order_id":502,"log_type":18,"date":%d},{"log_id":9,"order_id":503,"log_type":18,"date":%d}]}`,
+				now.Add(-3*time.Hour).Unix(), now.Add(-time.Minute).Unix(), now.Unix())
+		case "getOrders":
+			f := map[string]string{"501": "PI 1/MAG|Kontr_G", "502": "PI 2/MAG|Kontr_G|GAB_A", "503": "PI 3/MAG"}
+			var p struct {
+				OrderID int64 `json:"order_id"`
+			}
+			_ = json.Unmarshal([]byte(r.FormValue("parameters")), &p)
+			fmt.Fprintf(w, `{"status":"SUCCESS","orders":[{"order_id":%d,"extra_field_2":%q}]}`, p.OrderID, f[strconv.FormatInt(p.OrderID, 10)])
+		}
+	}))
+	defer fake.Close()
+	baseAPI = fake.URL
+	l := NewLabels(store, NewCallLog(store.dir))
+	l.Orders.Poll(now)
+	if got := l.Orders.Current("kontr_g"); got != "502" {
+		t.Fatalf("biezace zamowienie: %q", got)
+	}
+	if _, st := l.Orders.Snapshot(); !strings.HasPrefix(st, "działa") {
+		t.Fatalf("stan: %s", st)
 	}
 }

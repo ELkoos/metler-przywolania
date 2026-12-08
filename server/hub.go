@@ -422,6 +422,8 @@ type inMsg struct {
 	BreakAt  int64  `json:"breakAt"` // "login": przerwa trwająca przed ponownym połączeniem (unix ms)
 	Reason   string `json:"reason"`  // "request": gotowy powód
 	Text     string `json:"text"`    // "request": tekst wpisany na tablecie (zamiast powodu)
+	Labels   int    `json:"labels"`  // "request" (1.5.1): potrzebna etykieta – ile sztuk
+	Order    string `json:"order"`   // "request" (1.5.1): nr zamówienia Base
 }
 
 func (h *Hub) Handle(c *Client, raw []byte) {
@@ -611,7 +613,7 @@ func (h *Hub) handleTablet(c *Client, m inMsg) {
 	case "tack":
 		h.tableAckLocked(c, m.ID)
 	case "request":
-		if err := h.newRequestLocked(c, m.Reason, m.Text); err != nil {
+		if err := h.newRequestLocked(c, m.Reason, m.Text, m.Labels, m.Order); err != nil {
 			c.Send(map[string]any{"t": "req_state", "error": err.Error()})
 		}
 	case "request_cancel":

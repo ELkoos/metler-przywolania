@@ -63,11 +63,13 @@ type Labels struct {
 	client  *http.Client
 	render  func(data []byte, ext string) (image.Image, error)
 	sendRaw func(addr string, data []byte) error
+	Orders  *TableOrders // bieżące zamówienie stołu z dziennika Base
 }
 
 func NewLabels(store *Store, calls *CallLog) *Labels {
 	l := &Labels{store: store, calls: calls, path: filepath.Join(store.dir, "wydrukowane-etykiety.json"), done: map[string]printRecord{},
 		client: &http.Client{Timeout: 30 * time.Second}}
+	l.Orders = NewTableOrders(l)
 	l.render = renderLabel
 	l.sendRaw = sendRaw
 	if b, err := os.ReadFile(l.path); err == nil {
