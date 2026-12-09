@@ -15,8 +15,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -921,6 +922,21 @@ func TestMessages(t *testing.T) {
 	if _, rq := hub.Messages(); len(rq) == 0 || rq[0].Order != "987654" || rq[0].Labels != 3 {
 		t.Fatalf("prosba etykiety: %+v", rq)
 	}
+	// 1.5.2: „Załatwione” ze stołu i z panelu zamyka prośbę od razu
+	tab.send(map[string]any{"t": "request", "reason": "Awaria"})
+	d1 := tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "Awaria" })
+	tab.send(map[string]any{"t": "request_done", "id": d1["id"]})
+	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+	jan.wait("req_cancel", func(m map[string]any) bool { return m["id"] == d1["id"] })
+	tab.send(map[string]any{"t": "request", "reason": "Awaria"})
+	d2 := tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "Awaria" })
+	if _, m := action(url.Values{"a": {"zalatwione"}, "id": {d2["id"].(string)}}, true, srv.URL); m["ok"] != true {
+		t.Fatalf("zalatwione z panelu: %v", m)
+	}
+	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+	if ev, _ := os.ReadFile(filepath.Join(store.dir, "zdarzenia-"+time.Now().Format("2006-01")+".csv")); !strings.Contains(string(ev), "prosba_zalatwiona") {
+		t.Fatal("brak zdarzenia prosba_zalatwiona")
+	}
 	// tekst wpisany + anulowanie
 	tab.send(map[string]any{"t": "request", "text": "  skaner   nie czyta  "})
 	st = tab.wait("req_state", func(m map[string]any) bool { return m["reason"] == "skaner nie czyta" })
@@ -1051,30 +1067,67 @@ func TestTableOrders(t *testing.T) {
 	}
 	_ = store.SetLabels("tok", false, map[string]string{}, true)
 	now := time.Now()
+	type ord struct {
+		id        int64
+		conf, ins time.Time
+		f         string
+	}
+	var orders []ord
+	// 250 zamówień maszyny w ciągu 3 dni (strony po 100), plus zamówienia stołów
+	for i := 0; i < 250; i++ {
+		orders = append(orders, ord{int64(1000 + i), now.Add(-72*time.Hour + time.Duration(i)*15*time.Minute), now.Add(-time.Hour), "PI x|K_MASZYNA1"})
+	}
+	orders = append(orders,
+		ord{501, now.Add(-80 * time.Hour), now.Add(-10 * time.Minute), "PI 1/MAG|Kontr_G"},      // stare potwierdzenie, świeże spakowanie
+		ord{502, now.Add(-5 * time.Hour), now.Add(-30 * time.Minute), "PI 2/MAG|Kontr_G|GAB_A"}, // wcześniej spakowane
+		ord{503, now.Add(-2 * time.Hour), now.Add(-3 * time.Hour), "PI 3/MAG|Kontr_A"},          // za stare spakowanie
+	)
+	sort.Slice(orders, func(i, j int) bool { return orders[i].conf.Before(orders[j].conf) })
+	var mu sync.Mutex
+	calls := 0
 	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
-		switch r.FormValue("method") {
-		case "getJournalList":
-			fmt.Fprintf(w, `{"status":"SUCCESS","logs":[{"log_id":"7","order_id":"501","log_type":18,"date":%d},{"log_id":8,"order_id":502,"log_type":18,"date":%d},{"log_id":9,"order_id":503,"log_type":18,"date":%d}]}`,
-				now.Add(-3*time.Hour).Unix(), now.Add(-time.Minute).Unix(), now.Unix())
-		case "getOrders":
-			f := map[string]string{"501": "PI 1/MAG|Kontr_G", "502": "PI 2/MAG|Kontr_G|GAB_A", "503": "PI 3/MAG"}
-			var p struct {
-				OrderID int64 `json:"order_id"`
-			}
-			_ = json.Unmarshal([]byte(r.FormValue("parameters")), &p)
-			fmt.Fprintf(w, `{"status":"SUCCESS","orders":[{"order_id":%d,"extra_field_2":%q}]}`, p.OrderID, f[strconv.FormatInt(p.OrderID, 10)])
+		var p struct {
+			StatusID int64 `json:"status_id"`
+			From     int64 `json:"date_confirmed_from"`
 		}
+		_ = json.Unmarshal([]byte(r.FormValue("parameters")), &p)
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		if r.FormValue("method") != "getOrders" {
+			t.Errorf("zapytanie: %s %s", r.FormValue("method"), r.FormValue("parameters"))
+		}
+		if p.StatusID == 341657 { // Błąd Etykiety: najświeższe zamówienie KONTR_G
+			fmt.Fprintf(w, `{"status":"SUCCESS","orders":[{"order_id":777,"date_confirmed":%d,"date_in_status":%d,"extra_field_2":"PI 7/MAG|Kontr_G"}]}`, now.Add(-20*time.Hour).Unix(), now.Add(-2*time.Minute).Unix())
+			return
+		}
+		if p.StatusID != packedStatusID {
+			fmt.Fprint(w, `{"status":"SUCCESS","orders":[]}`)
+			return
+		}
+		var out []string
+		for _, o := range orders {
+			if o.conf.Unix() >= p.From && len(out) < 100 {
+				out = append(out, fmt.Sprintf(`{"order_id":%d,"date_confirmed":%d,"date_in_status":%d,"extra_field_2":%q}`, o.id, o.conf.Unix(), o.ins.Unix(), o.f))
+			}
+		}
+		fmt.Fprintf(w, `{"status":"SUCCESS","orders":[%s]}`, strings.Join(out, ","))
 	}))
 	defer fake.Close()
 	baseAPI = fake.URL
 	l := NewLabels(store, NewCallLog(store.dir))
-	l.Orders.Poll(now)
-	if got := l.Orders.Current("kontr_g"); got != "502" {
-		t.Fatalf("biezace zamowienie: %q", got)
+	if got, err := l.Orders.Lookup("kontr_g", now); err != nil || got != "777" {
+		t.Fatalf("KONTR_G: %q %v", got, err)
 	}
-	if _, st := l.Orders.Snapshot(); !strings.HasPrefix(st, "działa") {
-		t.Fatalf("stan: %s", st)
+	if got, _ := l.Orders.Lookup("KONTR_A", now); got != "" {
+		t.Fatalf("KONTR_A za stare: %q", got)
+	}
+	if got := l.Orders.last["KONTR_G"]; got.Order != "777" {
+		t.Fatalf("ostatnie: %+v", got)
+	}
+	if calls > 14 {
+		t.Fatalf("za duzo zapytan: %d", calls)
 	}
 }
 

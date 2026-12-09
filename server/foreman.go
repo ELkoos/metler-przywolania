@@ -159,6 +159,8 @@ func foremanRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			}
 		case "biore":
 			err = h.TakeRequest(r.FormValue("id"), id)
+		case "zalatwione":
+			err = h.RequestDoneID(r.FormValue("id"), id)
 		case "przesylki", "drukuj":
 			order, perr := strconv.ParseInt(strings.TrimSpace(r.FormValue("zamowienie")), 10, 64)
 			if perr != nil || order <= 0 {
@@ -188,6 +190,9 @@ func foremanRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			var n int
 			if n, err = h.labels.Print(order, ids, NormalizeStation(r.FormValue("station")), store.WorkerName(id)); err == nil {
 				warn = fmt.Sprintf("Wysłano na drukarkę %s: %d", NormalizeStation(r.FormValue("station")), n)
+				if h.RequestDone(NormalizeStation(r.FormValue("station")), id, "wydruk etykiety") {
+					warn += " · prośba stołu zamknięta"
+				}
 			}
 		default:
 			err = errors.New("Nieznana akcja")

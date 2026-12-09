@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strings"
 	"time"
@@ -248,7 +249,7 @@ func (h *Hub) newRequestLocked(c *Client, reason, text string, labels int, order
 	if c.Station == "" {
 		return errors.New("Tablet nie ma przypisanego stołu (panel serwera)")
 	}
-	typed := false
+	typed, findOrder := false, false
 	order = strings.TrimSpace(order)
 	if t := strings.Join(strings.Fields(text), " "); t != "" && reason == "" {
 		if len([]rune(t)) > maxFreeText {
@@ -275,8 +276,8 @@ func (h *Hub) newRequestLocked(c *Client, reason, text string, labels int, order
 			order = ""
 		} else if order != "" && !validOrder(order) {
 			return errors.New("Numer zamówienia Base: same cyfry")
-		} else if order == "" && h.labels != nil {
-			order = h.labels.Orders.Current(c.Station) // ostatnie spakowane zamówienie stołu (dziennik Base)
+		} else if order == "" && h.labels != nil && h.store.BaseToken() != "" {
+			findOrder = true // numer dopisze się sam, gdy serwer znajdzie zamówienie stołu w Base
 		}
 		if labels > 0 {
 			reason += fmt.Sprintf(": %d szt.", labels)
@@ -298,6 +299,9 @@ func (h *Hub) newRequestLocked(c *Client, reason, text string, labels int, order
 		info = "tekst: " + reason
 	}
 	h.calls.Write("prosba", "", "", r.Station, fmt.Sprintf("%s (brygadziści: %d)", info, n))
+	if findOrder {
+		go h.fillOrder(r.ID, r.Station)
+	}
 	h.toStation(r.Station, reqStateMsg(r))
 	return nil
 }
@@ -339,6 +343,70 @@ func (h *Hub) TakeRequest(id, foremanID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.takeRequestLocked(id, foremanID)
+}
+
+// fillOrder: dopisuje do prośby ostatnie spakowane zamówienie stołu z Base (w tle; trwa kilka s).
+// Panel i tablet widzą numer od razu; terminale brygadzistów pokazują prośbę bez numeru.
+func (h *Hub) fillOrder(id, station string) {
+	order, err := h.labels.Orders.Lookup(station, time.Now())
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.requests[station]
+	if r == nil || r.ID != id || r.Order != "" {
+		return
+	}
+	switch {
+	case err != nil:
+		log.Printf("prośba %s: szukanie zamówienia w Base: %v", station, err)
+		return
+	case order == "":
+		r.Reason += ", zamówienie nieznalezione"
+	default:
+		r.Order = order
+		r.Reason += ", zam. " + order
+		h.calls.Write("prosba_zamowienie", "", "", station, order)
+	}
+	h.toStation(station, reqStateMsg(r))
+}
+
+// RequestDone: prośba stołu załatwiona (np. brygadzista wydrukował etykietę na ten stół) –
+// znika z tabletu i z list brygadzistów od razu, bez czekania 3 min.
+func (h *Hub) RequestDone(station, foremanID, how string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.requestDoneLocked(station, "", foremanID, how)
+}
+
+// RequestDoneID: „Załatwione” z panelu brygadzisty dla dowolnej prośby.
+func (h *Hub) RequestDoneID(id, foremanID string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for st, r := range h.requests {
+		if r.ID == id {
+			h.requestDoneLocked(st, id, foremanID, "panel")
+			return nil
+		}
+	}
+	return errors.New("Prośba już zamknięta")
+}
+
+// requestDoneLocked: id = "" – dowolna prośba stołu; foremanID = "" – zamknięcie ze stołu.
+func (h *Hub) requestDoneLocked(station, id, foremanID, how string) bool {
+	r := h.requests[station]
+	if r == nil || (id != "" && r.ID != id) {
+		return false
+	}
+	delete(h.requests, station)
+	if r.TakenAt.IsZero() {
+		h.toForemen(map[string]any{"t": "req_cancel", "id": r.ID})
+	}
+	name := ""
+	if foremanID != "" {
+		name = h.store.WorkerName(foremanID)
+	}
+	h.calls.Write("prosba_zalatwiona", foremanID, name, station, how)
+	h.toStation(station, reqStateMsg(nil))
+	return true
 }
 
 // expireMessagesLocked: wygasanie wezwań stołów i próśb (wywoływane co 5 s).

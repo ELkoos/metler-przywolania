@@ -1,25 +1,37 @@
 package main
 
 import (
-	"log"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Bieżące zamówienie stołu (1.5.1): WMS po spakowaniu wpisuje do „Pole dodatkowe 2” w Base
-// tekst „PI 1194860/MAG/2026|Kontr_G”, a zaraz potem zmienia status zamówienia.
-// Serwer czyta dziennik Base (getJournalList, zmiany statusu), dla nowych zdarzeń pobiera
-// zamówienie (getOrders) i zapamiętuje ostatnie zamówienie każdego stołu. Tylko odczyt.
+// Bieżące zamówienie stołu (1.5.2): WMS po spakowaniu wpisuje do „Pole dodatkowe 2” w Base
+// tekst „PI 1194860/MAG/2026|Kontr_G[|GAB_A]” i ustawia status WMS END (albo Skontr 2 /
+// Błąd Etykiety – też przeszukiwane, patrz packedSmallStatuses). Dziennik API Base
+// (getJournalList) na koncie jest wyłączony, więc serwer szuka NA ŻĄDANIE (prośba stołu
+// z polem [zamówienie] bez wpisanego numeru): czyta zamówienia w statusie WMS END
+// potwierdzone w ostatnich 4 dniach (pomiar 08.12: 99% pakowanych zamówień) i bierze
+// zamówienie stołu z najpóźniejszym wejściem w status. Tylko odczyt.
 
 const (
-	journalEvery  = 15 * time.Second
-	journalFirst  = 2 * time.Hour // przy starcie: zdarzenia z ostatnich 2 h
-	orderFresh    = 4 * time.Hour // starsze zamówienie nie jest już „bieżące”
-	maxOrdersPoll = 60            // limit pobrań zamówień na jeden obieg
-	logStatusType = 18            // getJournalList: zmiana statusu zamówienia
+	packedStatusID = 341659 // status Base „WMS END” (zamówienie spakowane)
+	packedLookback = 4 * 24 * time.Hour
+	packedFresh    = 2 * time.Hour // starsze spakowanie nie jest „bieżącym zamówieniem”
+	packedCacheTTL = 60 * time.Second
+	packedWorkers  = 4  // równoległe okna dat (po 1 dniu)
+	packedMaxPages = 40 // bezpiecznik na okno
 )
+
+// Statusy przed WMS END, w których zamówienie ma już wpisany stół (pomiar 08.12: po 1 stronie,
+// 47 i 26 zamówień). „WMS Błąd Etykiety” to właśnie przypadek, gdy stół potrzebuje etykiety.
+var packedSmallStatuses = []int{
+	341656, // WMS Skontr 2
+	341657, // WMS Błąd Etykiety
+}
+
+const smallLookback = 30 * 24 * time.Hour
 
 type tableOrder struct {
 	Order string    `json:"order"`
@@ -27,63 +39,15 @@ type tableOrder struct {
 }
 
 type TableOrders struct {
-	l       *Labels
-	mu      sync.Mutex
-	last    map[string]tableOrder // stół → ostatnie spakowane zamówienie
-	logID   int64
-	state   string // do panelu admina: stan odczytu dziennika
-	stateAt time.Time
+	l      *Labels
+	mu     sync.Mutex // jedno wyszukiwanie naraz
+	last   map[string]tableOrder
+	readAt time.Time
+	calls  int // ostatnie wyszukiwanie: liczba zapytań do Base
 }
 
 func NewTableOrders(l *Labels) *TableOrders {
 	return &TableOrders{l: l, last: map[string]tableOrder{}}
-}
-
-// Start: pętla w tle; bez tokenu Base nic nie robi. NIE uruchamiana w 1.5.1 – czeka na decyzję
-// (dziennik API Base na koncie wyłączony; 30.11 zakaz ponawiania getJournalList).
-func (t *TableOrders) Start() {
-	go func() {
-		for {
-			if t.l.store.BaseToken() != "" {
-				t.Poll(time.Now())
-			}
-			time.Sleep(journalEvery)
-		}
-	}()
-}
-
-// Current: bieżące zamówienie stołu ("" = brak albo starsze niż orderFresh).
-func (t *TableOrders) Current(station string) string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	o, ok := t.last[NormalizeStation(station)]
-	if !ok || time.Since(o.At) > orderFresh {
-		return ""
-	}
-	return o.Order
-}
-
-func (t *TableOrders) Snapshot() (map[string]tableOrder, string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	out := make(map[string]tableOrder, len(t.last))
-	for k, v := range t.last {
-		out[k] = v
-	}
-	st := t.state
-	if !t.stateAt.IsZero() {
-		st += " (" + t.stateAt.Format("15:04:05") + ")"
-	}
-	return out, st
-}
-
-func (t *TableOrders) setState(s string) {
-	t.mu.Lock()
-	if s != t.state {
-		log.Printf("dziennik Base: %s", s)
-	}
-	t.state, t.stateAt = s, time.Now()
-	t.mu.Unlock()
 }
 
 // StationFromField: „PI 1194860/MAG/2026|Kontr_G” → „KONTR_G”. Po „|” może być kilka części
@@ -98,91 +62,112 @@ func StationFromField(v string) string {
 	return ""
 }
 
-// Poll: jeden obieg dziennika.
-func (t *TableOrders) Poll(now time.Time) {
+// Lookup: ostatnie spakowane zamówienie stołu ("" = nie znaleziono w ciągu packedFresh).
+func (t *TableOrders) Lookup(station string, now time.Time) (string, error) {
+	station = NormalizeStation(station)
 	t.mu.Lock()
-	from := t.logID
-	t.mu.Unlock()
-	params := map[string]any{"logs_types": []int{logStatusType}}
-	if from > 0 {
-		params["last_log_id"] = from
+	defer t.mu.Unlock()
+	if now.Sub(t.readAt) > packedCacheTTL {
+		m, n, err := t.scan(now)
+		if err != nil {
+			return "", err
+		}
+		t.last, t.readAt, t.calls = m, now, n
 	}
-	var r struct {
-		Logs []struct {
-			ID      flexInt `json:"id"`
-			LogID   flexInt `json:"log_id"`
-			OrderID flexInt `json:"order_id"`
-			Date    flexInt `json:"date"`
-		} `json:"logs"`
+	o, ok := t.last[station]
+	if !ok || now.Sub(o.At) > packedFresh {
+		return "", nil
 	}
-	if err := t.l.base("getJournalList", params, &r); err != nil {
-		t.setState("błąd: " + err.Error())
-		return
+	return o.Order, nil
+}
+
+// scan: zamówienia w WMS END, potwierdzone w oknie packedLookback, w packedWorkers oknach równolegle.
+func (t *TableOrders) scan(now time.Time) (map[string]tableOrder, int, error) {
+	type window struct {
+		status   int
+		from, to int64
 	}
-	maxID := from
-	orders := map[int64]time.Time{}
-	var order []int64
-	for _, e := range r.Logs {
-		id := int64(e.LogID)
-		if id == 0 {
-			id = int64(e.ID)
+	var wins []window
+	day := int64((packedLookback / packedWorkers).Seconds())
+	start := now.Add(-packedLookback).Unix()
+	for w := int64(0); w < packedWorkers; w++ {
+		to := start + (w+1)*day
+		if w == packedWorkers-1 {
+			to = now.Unix() + 1
 		}
-		if id > maxID {
-			maxID = id
+		wins = append(wins, window{packedStatusID, start + w*day, to})
+	}
+	for _, st := range packedSmallStatuses {
+		wins = append(wins, window{st, now.Add(-smallLookback).Unix(), now.Unix() + 1})
+	}
+	type res struct {
+		m     map[string]tableOrder
+		calls int
+		err   error
+	}
+	out := make(chan res, len(wins))
+	for _, win := range wins {
+		go func(status int, from, to int64) {
+			r := res{m: map[string]tableOrder{}}
+			for page := 0; page < packedMaxPages; page++ {
+				var o struct {
+					Orders []struct {
+						OrderID       flexInt `json:"order_id"`
+						DateConfirmed flexInt `json:"date_confirmed"`
+						DateInStatus  flexInt `json:"date_in_status"`
+						ExtraField2   string  `json:"extra_field_2"`
+					} `json:"orders"`
+				}
+				r.calls++
+				if err := t.l.base("getOrders", map[string]any{"status_id": status, "date_confirmed_from": from}, &o); err != nil {
+					r.err = err
+					break
+				}
+				last := from
+				done := len(o.Orders) < 100
+				for _, x := range o.Orders {
+					dc := int64(x.DateConfirmed)
+					if dc > last {
+						last = dc
+					}
+					if dc >= to {
+						done = true
+						continue
+					}
+					st := StationFromField(x.ExtraField2)
+					if st == "" {
+						continue
+					}
+					at := time.Unix(int64(x.DateInStatus), 0)
+					if cur, ok := r.m[st]; !ok || at.After(cur.At) {
+						r.m[st] = tableOrder{Order: strconv.FormatInt(int64(x.OrderID), 10), At: at}
+					}
+				}
+				if done || last >= to {
+					break
+				}
+				from = last + 1
+			}
+			out <- r
+		}(win.status, win.from, win.to)
+	}
+	all := map[string]tableOrder{}
+	calls := 0
+	var firstErr error
+	for range wins {
+		r := <-out
+		calls += r.calls
+		if r.err != nil && firstErr == nil {
+			firstErr = r.err
 		}
-		if from > 0 && id <= from {
-			continue
-		}
-		at := time.Unix(int64(e.Date), 0)
-		if from == 0 && now.Sub(at) > journalFirst {
-			continue
-		}
-		oid := int64(e.OrderID)
-		if oid == 0 {
-			continue
-		}
-		if _, seen := orders[oid]; !seen {
-			order = append(order, oid)
-		}
-		if at.After(orders[oid]) {
-			orders[oid] = at
+		for st, o := range r.m {
+			if cur, ok := all[st]; !ok || o.At.After(cur.At) {
+				all[st] = o
+			}
 		}
 	}
-	if len(order) > maxOrdersPoll { // zaległość: najnowsze zdarzenia są na końcu
-		order = order[len(order)-maxOrdersPoll:]
+	if firstErr != nil {
+		return nil, calls, firstErr
 	}
-	found := 0
-	for _, oid := range order {
-		var o struct {
-			Orders []struct {
-				ExtraField2 string `json:"extra_field_2"`
-			} `json:"orders"`
-		}
-		if err := t.l.base("getOrders", map[string]any{"order_id": oid, "get_unconfirmed_orders": true}, &o); err != nil {
-			t.setState("błąd getOrders: " + err.Error())
-			return // logID bez zmian: następny obieg powtórzy
-		}
-		if len(o.Orders) == 0 {
-			continue
-		}
-		st := StationFromField(o.Orders[0].ExtraField2)
-		if st == "" {
-			continue
-		}
-		at := orders[oid]
-		t.mu.Lock()
-		if cur, ok := t.last[st]; !ok || !at.Before(cur.At) {
-			t.last[st] = tableOrder{Order: strconv.FormatInt(oid, 10), At: at}
-			found++
-		}
-		t.mu.Unlock()
-	}
-	t.mu.Lock()
-	t.logID = maxID
-	t.mu.Unlock()
-	if len(r.Logs) == 0 && from == 0 {
-		t.setState("dziennik pusty – sprawdź, czy dziennik API (getJournalList) jest włączony w Base")
-		return
-	}
-	t.setState("działa, zdarzeń " + strconv.Itoa(len(r.Logs)) + ", zamówień stołów " + strconv.Itoa(found))
+	return all, calls, nil
 }

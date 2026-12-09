@@ -158,11 +158,16 @@ class TabletActivity : Activity() {
             setPadding(dp(14), dp(10), dp(8), dp(10))
         }
         val msg = if (r.takenBy.isEmpty()) "Prośba wysłana: ${r.reason} · czeka ${mmss(now - r.at)}"
-            else "${r.takenBy} idzie do Ciebie ✓ (${r.reason})"
+            else "Przyjęte: ${r.takenBy} ✓ (${r.reason})"
         row.addView(text(msg, 18f, true), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         if (r.takenBy.isEmpty()) {
             row.addView(bigButton("Anuluj", C.NAVY) {
                 LinkService.send(JSONObject().put("t", "request_cancel").put("id", r.id))
+            })
+        } else {
+            // 1.5.2: stół zamyka przyjętą prośbę sam (inaczej znika po 3 min albo po wydruku etykiety)
+            row.addView(bigButton("Załatwione", C.NAVY) {
+                LinkService.send(JSONObject().put("t", "request_done").put("id", r.id))
             })
         }
         reqBar.addView(row, lp())
