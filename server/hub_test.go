@@ -470,6 +470,7 @@ func TestEscalation(t *testing.T) {
 
 	// statystyki z dziennika
 	from, to := StatsPeriod("dzis", time.Now())
+	hub.calls.Flush()
 	s := ComputeStats(store.dir, from, to)
 	if s.Total.Calls != 1 || s.Total.Acks != 1 || s.Total.Escalated != 1 || len(s.Stations) != 1 || s.Stations[0].Name != "KONTR_01" {
 		t.Fatalf("statystyki: %+v", s)
@@ -711,6 +712,7 @@ func TestBreak(t *testing.T) {
 	}
 	nowy.wait("state", func(m map[string]any) bool { return statusOf(m, "Anna Nowak") == "przerwa" })
 
+	hub.calls.Flush()
 	st := ComputeStats(store.dir, time.Now().Add(-time.Hour), time.Now().Add(time.Minute))
 	if len(st.Workers) != 1 || st.Workers[0].Breaks != 1 || st.Workers[0].BreakSec < 100 {
 		t.Fatalf("statystyki przerw: %+v", st.Workers)
@@ -934,6 +936,7 @@ func TestMessages(t *testing.T) {
 		t.Fatalf("zalatwione z panelu: %v", m)
 	}
 	tab.wait("req_state", func(m map[string]any) bool { return m["id"] == "" })
+	hub.calls.Flush()
 	if ev, _ := os.ReadFile(filepath.Join(store.dir, "zdarzenia-"+time.Now().Format("2006-01")+".csv")); !strings.Contains(string(ev), "prosba_zalatwiona") {
 		t.Fatal("brak zdarzenia prosba_zalatwiona")
 	}

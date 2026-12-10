@@ -9,7 +9,7 @@ class BootReceiver : BroadcastReceiver() {
         val a = intent.action
         if (a != Intent.ACTION_BOOT_COMPLETED && a != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (Prefs(context).configured) {
-            try { LinkService.start(context) } catch (_: Exception) {}
+            try { LinkService.start(context) } catch (e: Exception) { logWarn("start usługi po uruchomieniu/aktualizacji", e) }
         }
     }
 }

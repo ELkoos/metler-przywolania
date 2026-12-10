@@ -26,7 +26,7 @@ class Alarm(private val ctx: Context) {
         try {
             savedVolume = am.getStreamVolume(AudioManager.STREAM_ALARM)
             am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
-        } catch (_: Exception) { savedVolume = -1 }
+        } catch (e: Exception) { logWarn("alarm: głośność", e); savedVolume = -1 }
         val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         try {
@@ -42,22 +42,22 @@ class Alarm(private val ctx: Context) {
                 prepare()
                 start()
             }
-        } catch (_: Exception) { player = null }
+        } catch (e: Exception) { logWarn("alarm: odtwarzacz dźwięku", e); player = null }
         try {
             vibrator().vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 400, 800, 400), 0))
-        } catch (_: Exception) {}
+        } catch (e: Exception) { logWarn("alarm: wibracja", e) }
     }
 
     fun stop() {
-        try { player?.stop() } catch (_: Exception) {}
-        try { player?.release() } catch (_: Exception) {}
+        try { player?.stop() } catch (e: Exception) { logWarn("alarm: stop dźwięku", e) }
+        try { player?.release() } catch (e: Exception) { logWarn("alarm: zwolnienie odtwarzacza", e) }
         player = null
-        try { vibrator().cancel() } catch (_: Exception) {}
+        try { vibrator().cancel() } catch (e: Exception) { logWarn("alarm: stop wibracji", e) }
         if (savedVolume >= 0) {
             try {
                 (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
                     .setStreamVolume(AudioManager.STREAM_ALARM, savedVolume, 0)
-            } catch (_: Exception) {}
+            } catch (e: Exception) { logWarn("alarm: przywrócenie głośności", e) }
             savedVolume = -1
         }
     }

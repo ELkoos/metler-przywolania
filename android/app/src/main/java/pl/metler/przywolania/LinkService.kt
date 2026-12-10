@@ -23,7 +23,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -38,7 +37,7 @@ class LinkService : Service() {
     private val client by lazy { Tls.client(prefs.pin) }
     private var ws: WebSocket? = null
     private var generation = 0
-    private var retryDelay = 1000L
+    private var retryDelay = Protocol.RETRY_START_MS
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var stopping = false
@@ -92,22 +91,14 @@ class LinkService : Service() {
 
     // ---------- połączenie ----------
 
-    private fun url(): String {
-        val raw = prefs.server.trim()
-        val secure = raw.startsWith("https://") || raw.startsWith("wss://")
-        var s = raw.substringAfter("://").trimEnd('/')
-        if (!s.contains(":")) s += if (secure) ":8443" else ":8080"
-        fun e(v: String) = URLEncoder.encode(v, "UTF-8")
-        val q = "role=${e(prefs.mode)}&key=${e(prefs.key)}&device=${e(prefs.deviceId)}&ver=${e(BuildConfig.VERSION_NAME)}" +
-                if (prefs.mode == Prefs.MODE_TABLET) "&station=${e(prefs.station)}" else ""
-        return (if (secure) "wss" else "ws") + "://$s/ws?$q"
-    }
+    private fun url(): String = Protocol.wsUrl(prefs.server, prefs.mode, prefs.key, prefs.deviceId, BuildConfig.VERSION_NAME,
+        if (prefs.mode == Prefs.MODE_TABLET) prefs.station else null)
 
     private fun reconnect() {
         generation++
         ws?.close(1000, "reconnect")
         ws = null
-        retryDelay = 1000
+        retryDelay = Protocol.RETRY_START_MS
         connect()
     }
 
@@ -121,7 +112,7 @@ class LinkService : Service() {
         ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (gen != generation) return
-                retryDelay = 1000
+                retryDelay = Protocol.RETRY_START_MS
                 AppState.update { connected = true; connectError = "" }
                 updateStatusNotification()
                 handler.post { sendBattery() }
@@ -142,13 +133,7 @@ class LinkService : Service() {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (gen != generation) return
-                val msg = when (response?.code) {
-                    401 -> "Zły klucz urządzenia"
-                    400 -> "Błędne ustawienia (rola/stanowisko)"
-                    else -> if (t is javax.net.ssl.SSLException || t.cause is java.security.cert.CertificateException)
-                        "Certyfikat serwera nie pasuje do ustawień (pin)" else "Brak połączenia z serwerem ${prefs.server}"
-                }
-                lost(msg)
+                lost(Protocol.connectError(response?.code, t, prefs.server))
             }
         })
     }
@@ -158,7 +143,7 @@ class LinkService : Service() {
         updateStatusNotification()
         val gen = generation
         handler.postDelayed({ if (gen == generation && !stopping) connect() }, retryDelay)
-        retryDelay = (retryDelay * 2).coerceAtMost(10_000)
+        retryDelay = Protocol.nextRetry(retryDelay)
     }
 
     fun send(o: JSONObject): Boolean = ws?.send(o.toString()) ?: false
@@ -176,15 +161,15 @@ class LinkService : Service() {
     // ---------- wiadomości z serwera ----------
 
     private fun onServerMessage(text: String) {
-        val m = try { JSONObject(text) } catch (_: Exception) { return }
+        val m = try { JSONObject(text) } catch (e: Exception) { logWarn("zła wiadomość serwera", e); return }
+        // Błąd w jednej wiadomości (np. brak pola "id") nie może zamknąć aplikacji: log i dalej.
+        try { handleMessage(m) } catch (e: Exception) { logWarn("obsługa wiadomości ${m.optString("t")}", e) }
+    }
+
+    private fun handleMessage(m: JSONObject) {
         when (m.optString("t")) {
             "workers" -> {
-                val arr = m.optJSONArray("list")
-                val list = mutableListOf<PublicWorker>()
-                if (arr != null) for (i in 0 until arr.length()) {
-                    val w = arr.getJSONObject(i)
-                    list.add(PublicWorker(w.getString("id"), w.getString("name"), w.optBoolean("hasPin")))
-                }
+                val list = Protocol.workers(m.optJSONArray("list"))
                 AppState.update { workers = list }
             }
             "login_ok" -> {
@@ -247,13 +232,7 @@ class LinkService : Service() {
                 if (list.isEmpty()) stopAlertSignal()
             }
             "state" -> {
-                val arr = m.optJSONArray("workers")
-                val list = mutableListOf<WorkerState>()
-                if (arr != null) for (i in 0 until arr.length()) {
-                    val w = arr.getJSONObject(i)
-                    list.add(WorkerState(w.getString("id"), w.getString("name"), w.getString("status"),
-                        w.optString("station"), w.optLong("since"), w.optBoolean("online"), w.optBoolean("escalated")))
-                }
+                val list = Protocol.workerStates(m.optJSONArray("workers"))
                 val offset = m.optLong("now", System.currentTimeMillis()) - System.currentTimeMillis()
                 AppState.update { tabletWorkers = list; serverTimeOffset = offset }
             }
@@ -273,13 +252,7 @@ class LinkService : Service() {
             }
             "tcall_cancel" -> if (AppState.tableCall?.id == m.optString("id")) stopTableCall()
             "reasons" -> {
-                // ≥1.5.1: "types" z polami; starszy serwer: tylko "req"
-                val list = mutableListOf<ReqType>()
-                val types = m.optJSONArray("types")
-                if (types != null) for (i in 0 until types.length()) {
-                    val o = types.optJSONObject(i) ?: continue
-                    list.add(ReqType(o.optString("name"), o.optBoolean("count"), o.optBoolean("order")))
-                } else m.optJSONArray("req")?.let { a -> for (i in 0 until a.length()) list.add(ReqType(a.optString(i), false, false)) }
+                val list = Protocol.reqTypes(m)
                 AppState.update { requestReasons = list }
             }
             "req_state" -> {
@@ -336,7 +309,7 @@ class LinkService : Service() {
         nm().notify(NOTIF_CALL, n)
         // Pokaż ekran wezwania od razu (działa, gdy aplikacja ma zgodę "wyświetlanie nad innymi aplikacjami"
         // albo jest na pierwszym planie; w innym wypadku zadziała powiadomienie pełnoekranowe).
-        try { startActivity(open) } catch (_: Exception) {}
+        try { startActivity(open) } catch (e: Exception) { logWarn("otwarcie ekranu wezwania", e) }
     }
 
     // ---------- alert brygadzisty ----------
@@ -355,7 +328,7 @@ class LinkService : Service() {
             .setContentIntent(pi)
             .build()
         nm().notify(NOTIF_ALERT, n)
-        if (AppState.activeCall == null) try { startActivity(open) } catch (_: Exception) {}
+        if (AppState.activeCall == null) try { startActivity(open) } catch (e: Exception) { logWarn("otwarcie ekranu alertu", e) }
     }
 
     // ---------- wezwanie osoby przy stole (tablet) ----------
@@ -374,7 +347,7 @@ class LinkService : Service() {
             .setContentIntent(pi)
             .build()
         nm().notify(NOTIF_CALL, n)
-        try { startActivity(open) } catch (_: Exception) {}
+        try { startActivity(open) } catch (e: Exception) { logWarn("otwarcie ekranu wezwania od brygadzisty", e) }
     }
 
     private fun stopTableCall() {
@@ -402,7 +375,7 @@ class LinkService : Service() {
             .setContentIntent(pi)
             .build()
         nm().notify(NOTIF_REQ, n)
-        if (AppState.activeCall == null) try { startActivity(open) } catch (_: Exception) {}
+        if (AppState.activeCall == null) try { startActivity(open) } catch (e: Exception) { logWarn("otwarcie ekranu prośby", e) }
     }
 
     /** Brygadzista przyjmuje prośbę: pierwszy wygrywa, serwer odwołuje ją u pozostałych. */
@@ -454,7 +427,7 @@ class LinkService : Service() {
         // brygadzista miał w trakcie własnego wezwania nieprzyjęty alert albo prośbę: teraz je pokazujemy
         if (AppState.alerts.isNotEmpty() || loudRequests().isNotEmpty()) {
             alarm.start()
-            try { startActivity(Intent(this, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+            try { startActivity(Intent(this, AlertActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { logWarn("otwarcie ekranu alertu", e) }
         }
     }
 
@@ -463,7 +436,7 @@ class LinkService : Service() {
         if (AppState.activeCall == null && tc != null) {
             send(JSONObject().put("t", "tack").put("id", tc.id))
             stopTableCall()
-            try { Toast.makeText(this, "Idziesz do ${tc.from}", Toast.LENGTH_LONG).show() } catch (_: Exception) {}
+            try { Toast.makeText(this, "Idziesz do ${tc.from}", Toast.LENGTH_LONG).show() } catch (e: Exception) { logWarn("komunikat Idziesz do", e) }
             return
         }
         val c = AppState.activeCall ?: run { alarm.stop(); nm().cancel(NOTIF_CALL); return }
@@ -491,7 +464,7 @@ class LinkService : Service() {
             .setContentIntent(pi)
             .build()
         nm().notify(NOTIF_GOING, n)
-        try { Toast.makeText(this, "Idziesz do $station", Toast.LENGTH_LONG).show() } catch (_: Exception) {}
+        try { Toast.makeText(this, "Idziesz do $station", Toast.LENGTH_LONG).show() } catch (e: Exception) { logWarn("komunikat Idziesz do", e) }
         handler.removeCallbacks(goingClear)
         handler.postDelayed(goingClear, GOING_MS)
     }
@@ -524,8 +497,8 @@ class LinkService : Service() {
     }
 
     private fun releaseLocks() {
-        try { wakeLock?.release() } catch (_: Exception) {}
-        try { wifiLock?.release() } catch (_: Exception) {}
+        try { wakeLock?.release() } catch (e: Exception) { logWarn("zwolnienie wakeLock", e) }
+        try { wifiLock?.release() } catch (e: Exception) { logWarn("zwolnienie wifiLock", e) }
         wakeLock = null; wifiLock = null
     }
 

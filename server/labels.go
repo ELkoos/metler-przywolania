@@ -11,6 +11,7 @@ import (
 	"image/color"
 	stdraw "image/draw"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -78,7 +79,9 @@ func NewLabels(store *Store, calls *CallLog) *Labels {
 	l.render = renderLabel
 	l.sendRaw = sendRaw
 	if b, err := os.ReadFile(l.path); err == nil {
-		_ = json.Unmarshal(b, &l.done)
+		if err := json.Unmarshal(b, &l.done); err != nil {
+			log.Printf("BŁĄD odczytu %s: %v – lista wydrukowanych paczek zaczyna się od zera", l.path, err)
+		}
 	}
 	return l
 }
@@ -208,8 +211,12 @@ func (l *Labels) Print(orderID int64, ids []int64, station, by string) (int, err
 		l.calls.Write("etykieta", "", by, station, fmt.Sprintf("zamówienie %d, przesyłka %s", orderID, byID[id].Number))
 	}
 	l.pruneLocked()
-	_ = writeJSON(l.path, l.done)
+	err = writeJSON(l.path, l.done)
 	l.mu.Unlock()
+	if err != nil {
+		// wydruk poszedł, ale lista wydrukowanych paczek nie zapisała się (po restarcie panel pokaże je jako niewydrukowane)
+		log.Printf("BŁĄD zapisu listy wydrukowanych paczek %s: %v", l.path, err)
+	}
 	return len(ids), nil
 }
 

@@ -104,3 +104,6 @@ fun Context.header(title: String, onSettings: () -> Unit): Pair<LinearLayout, Te
     bar.addView(gear)
     return bar to status
 }
+
+/** Błąd pominięty w działaniu, ale zapisany w logu Androida (logcat, tag "Przywolania"). */
+fun logWarn(where: String, e: Throwable) { android.util.Log.w("Przywolania", where, e) }
