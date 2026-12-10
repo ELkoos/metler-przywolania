@@ -93,5 +93,8 @@ details.more{margin-top:16px}details.more summary{cursor:pointer;color:var(--mut
 .req{border-left:4px solid #f59e0b;background:#fff7e6;padding:10px 12px;border-radius:6px;margin-bottom:8px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .req.taken{border-color:#15803d;background:#ecf8f0}
 .req b{font-size:16px}.req .grow{flex:1;min-width:180px}
+.req .labp{flex-basis:100%;background:#fff;border:1px solid #e5d3a8;border-radius:6px;padding:8px 10px;margin-top:2px}
+.req .labp .pkg{display:flex;gap:8px;align-items:center;padding:6px 0;border-bottom:1px solid #eee;cursor:pointer}.req .labp .pkg .hint{margin-left:auto}
+.req .labp button.act{margin-top:8px}
 .out{font-size:14px;color:#555;margin:4px 0}
 .res{min-height:20px;font-size:14px;margin-top:6px}.res.bad{color:#b00020}.res.ok{color:#15803d}

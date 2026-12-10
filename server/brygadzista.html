@@ -164,13 +164,28 @@ function renderMessages(d){
         +'<div class="out">'+(r.takenBy?'Przyjął: '+esc(r.takenBy)+' · '+hhmm(Date.parse(r.takenAt)):'czeka '+ago(d.now-at))+'</div></div>'
         +(!r.takenBy&&d.me?'<button class="act" data-take="'+esc(r.id)+'">Biorę</button>':'')
         +(d.me?' <button class="per" data-done="'+esc(r.id)+'">Załatwione</button>':'')
-        +(d.me?' <button class="per" data-label="'+esc(r.station)+'" data-order="'+esc(r.order||'')+'">Drukuj etykietę</button>':'')+'</div>';
+        +(d.me?' <button class="per'+(lab[r.id]?' on':'')+'" data-label="'+esc(r.id)+'">Drukuj etykietę</button>':'')
+        +(lab[r.id]?labPanel(r):'')+'</div>';
     }
   }
   document.getElementById('prosby').innerHTML=h;
   document.querySelectorAll('[data-take]').forEach(b=>b.onclick=()=>act({a:'biore',id:b.dataset.take}));
   document.querySelectorAll('[data-done]').forEach(b=>b.onclick=()=>act({a:'zalatwione',id:b.dataset.done}));
-  document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>{const st=document.getElementById('etStol'),z=document.getElementById('etZam');st.value=b.dataset.label;if(b.dataset.order)z.value=b.dataset.order;document.getElementById('etykiety').scrollIntoView({behavior:'smooth'});z.focus();if(b.dataset.order)document.getElementById('etForm').requestSubmit()});
+  for(const id in lab)if(!reqs.some(r=>r.id===id))delete lab[id]; // prośba zamknięta
+  document.querySelectorAll('[data-label]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.label,r=reqs.find(x=>x.id===id);
+    if(lab[id]){delete lab[id];renderMessages(last);return}
+    lab[id]={station:r.station,order:r.order||'',typed:r.order||'',ask:!r.order,pk:null,sel:{},msg:'',ok:true,busy:false};
+    if(r.order)labLoad(id);else renderMessages(last);
+  });
+  document.querySelectorAll('[data-lz]').forEach(f=>{const id=f.dataset.lz,i=f.querySelector('input');
+    i.oninput=()=>{lab[id].typed=i.value};
+    if(lab[id].focus){i.focus();i.setSelectionRange(i.value.length,i.value.length)}
+    i.onfocus=()=>{lab[id].focus=true};i.onblur=()=>{lab[id].focus=false};
+    f.onsubmit=e=>{e.preventDefault();lab[id].order=i.value.trim();lab[id].focus=false;labLoad(id)}});
+  document.querySelectorAll('[data-lp]').forEach(c=>c.onchange=()=>{lab[c.dataset.lp].sel[c.value]=c.checked});
+  document.querySelectorAll('[data-lch]').forEach(a=>a.onclick=e=>{e.preventDefault();const L=lab[a.dataset.lch];L.ask=true;L.pk=null;L.msg='';renderMessages(last)});
+  document.querySelectorAll('[data-lgo]').forEach(b=>b.onclick=()=>labPrint(b.dataset.lgo));
   const et=document.getElementById('etykiety');et.hidden=!d.me;
   const dl=document.getElementById('etStoly'),names=d.tablets.filter(t=>t.station).map(t=>t.station);
   if(dl.dataset.v!==names.join()){dl.dataset.v=names.join();dl.innerHTML=names.map(n=>'<option value="'+esc(n)+'">').join('')}
@@ -212,7 +227,48 @@ function renderCallBox(d){
   const go=document.getElementById('wezwijBtn');
   if(go)go.onclick=()=>act(sel.station?{a:'wezwij',station:sel.station,reason:sel.reason}:{a:'wezwij',worker:sel.worker,reason:sel.reason});
 }
-// ---- etykiety ----
+// ---- etykiety w prośbie: przesyłki rozwijane w kafelku prośby (stan przetrwa odświeżanie co 3 s) ----
+const lab={}; // id prośby -> {station, order, pk, sel, msg, ok, busy}
+function labPanel(r){
+  const L=lab[r.id];
+  let h='<div class="labp">';
+  if(L.ask)h+='<form class="inline" data-lz="'+esc(r.id)+'"><label>Nr zamówienia Base <input inputmode="numeric" size="14" value="'+esc(L.typed)+'" required></label> <button class="act">Pokaż przesyłki</button></form>';
+  if(L.pk){
+    if(!L.pk.length)h+='<div class="res bad">Zamówienie '+esc(L.order)+' nie ma przesyłek w Base.</div>';
+    else{
+      h+='<div class="hint">Zamówienie '+esc(L.order)+' → drukarka '+esc(r.station)+' · <a href="#" data-lch="'+esc(r.id)+'">inne zamówienie</a></div>';
+      for(const p of L.pk){const on=L.sel[p.id]!==undefined?L.sel[p.id]:!p.printed;
+        h+='<label class="pkg"><input type="checkbox" data-lp="'+esc(r.id)+'" value="'+p.id+'"'+(on?' checked':'')+'> <b>'+esc(p.number||('#'+p.id))+'</b> '+esc(p.courier)+' <span class="hint">'+(p.printed?'drukowano '+esc(p.printed):'nowa')+'</span></label>'}
+      h+='<button class="act" data-lgo="'+esc(r.id)+'"'+(L.busy?' disabled':'')+'>Drukuj zaznaczone</button>';
+      if(L.noPrinter)h+=' <span class="err">Stół nie ma przypisanej drukarki (panel admina).</span>';
+    }
+  }
+  if(L.msg)h+='<div class="res '+(L.ok?'ok':'bad')+'">'+esc(L.msg)+'</div>';
+  return h+'</div>';
+}
+async function labLoad(id){
+  const L=lab[id];L.busy=true;L.msg='Pobieram z Base…';L.ok=true;L.pk=null;renderMessages(last);
+  try{
+    const j=await etPost([['a','przesylki'],['zamowienie',L.order],['station',L.station]]);
+    if(!lab[id])return;
+    L.busy=false;
+    if(!j.ok){L.ok=false;L.msg=j.error;L.ask=true}else{L.pk=j.packages;L.sel={};L.noPrinter=!j.hasPrinter;L.msg='';L.ask=false}
+  }catch(e){L.busy=false;L.ok=false;L.msg='Brak połączenia z serwerem';L.ask=true}
+  if(lab[id])renderMessages(last);
+}
+async function labPrint(id){
+  const L=lab[id];
+  const ids=L.pk.filter(p=>L.sel[p.id]!==undefined?L.sel[p.id]:!p.printed).map(p=>['pkg',String(p.id)]);
+  if(!ids.length){L.ok=false;L.msg='Zaznacz przesyłki do wydruku';renderMessages(last);return}
+  L.busy=true;L.ok=true;L.msg='Drukuję…';renderMessages(last);
+  try{
+    const k=await etPost([['a','drukuj'],['zamowienie',L.order],['station',L.station],...ids]);
+    L.busy=false;L.ok=k.ok;L.msg=k.ok?k.warning:k.error;
+  }catch(e){L.busy=false;L.ok=false;L.msg='Brak połączenia z serwerem'}
+  renderMessages(last); // po udanym wydruku prośba znika z listy przy najbliższym odświeżeniu
+  load();
+}
+// ---- etykiety (ręcznie: dowolny stół i zamówienie) ----
 async function etPost(params){
   const body=new URLSearchParams();for(const [k,v] of params)body.append(k,v);
   const r=await fetch('/brygadzista/akcja',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body});
