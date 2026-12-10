@@ -49,10 +49,13 @@ func runServer(ctx context.Context) error {
 	}
 	log.Printf("Przywolania serwer %s, dane: %s, HTTP: %s, HTTPS: %s", version, dir, *flagAddr, *flagTLSAddr)
 	if created {
-		log.Printf("PIERWSZE URUCHOMIENIE: haslo panelu /admin = %s, klucz urzadzen = %s (zapisane w %s)",
-			store.Config.AdminPassword, store.Config.DeviceKey, filepath.Join(dir, "config.json"))
+		// bez haseł w serwer.log: odczyt z config.json albo z wyjścia kontenera przy pierwszym starcie
+		log.Printf("PIERWSZE URUCHOMIENIE: haslo panelu /admin i klucz urzadzen zapisane w %s (adminPassword, deviceKey)",
+			filepath.Join(dir, "config.json"))
 	}
-	hub := NewHub(store, NewCallLog(dir))
+	calls := NewCallLog(dir)
+	defer calls.Close() // zapis zaległych zdarzeń przy zamknięciu
+	hub := NewHub(store, calls)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", wsHandler(hub, store))
 	mux.HandleFunc("/zdrowie", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok", version) })

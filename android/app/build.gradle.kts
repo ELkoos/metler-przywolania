@@ -65,4 +65,7 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    testImplementation("junit:junit:4.13.2")
+    // org.json z Androida w testach JVM to tylko atrapy: prawdziwa implementacja
+    testImplementation("org.json:json:20240303")
 }

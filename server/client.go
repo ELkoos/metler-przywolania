@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -22,6 +23,7 @@ type Client struct {
 	Charging bool
 	Since    time.Time // początek połączenia
 	send     chan []byte
+	dropped  atomic.Bool // wpis o pełnej kolejce już jest w serwer.log
 }
 
 func (c *Client) Send(msg any) {
@@ -32,7 +34,11 @@ func (c *Client) Send(msg any) {
 	select {
 	case c.send <- b:
 	default:
-		// kolejka pełna: klient nie odbiera, połączenie zostanie zamknięte przez ping
+		// kolejka pełna: klient nie odbiera, połączenie zostanie zamknięte przez ping.
+		// Jeden wpis na połączenie, żeby było wiadomo, że wiadomości do urządzenia przepadły.
+		if !c.dropped.Swap(true) {
+			log.Printf("pełna kolejka wysyłki: %s %s %s – wiadomości do urządzenia pominięte (np. %s)", c.Role, c.Station, c.Device, msgType(b))
+		}
 	}
 }
 
@@ -124,4 +130,13 @@ func wsHandler(h *Hub, store *Store) http.HandlerFunc {
 			h.Handle(c, data)
 		}
 	}
+}
+
+// msgType: pole "t" wiadomości JSON (do logu), np. "call".
+func msgType(b []byte) string {
+	var m struct {
+		T string `json:"t"`
+	}
+	_ = json.Unmarshal(b, &m)
+	return m.T
 }

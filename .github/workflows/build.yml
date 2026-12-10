@@ -20,9 +20,17 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Testy
+      - name: Formatowanie (gofmt)
         working-directory: server
-        run: go test ./...
+        run: |
+          f=$(gofmt -l .)
+          if [ -n "$f" ]; then echo "Pliki bez gofmt:"; echo "$f"; exit 1; fi
+      - name: Analiza (go vet)
+        working-directory: server
+        run: go vet ./...
+      - name: Testy (z wykrywaniem wyścigów)
+        working-directory: server
+        run: go test -race ./...
       - name: Budowa (Windows, Linux)
         working-directory: server
         run: |
@@ -103,6 +111,9 @@ jobs:
             echo "ANDROID_KEY_PASSWORD=tymczasowy" >> $GITHUB_ENV
             echo "ANDROID_KEY_ALIAS=przywolania" >> $GITHUB_ENV
           fi
+      - name: Testy aplikacji
+        working-directory: android
+        run: ./gradlew testReleaseUnitTest
       - name: Budowa APK
         working-directory: android
         run: |

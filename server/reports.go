@@ -43,6 +43,7 @@ func listLogs(dir string) []logFile {
 func reportRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 	mux.HandleFunc("/admin/raporty", requireAdmin(store, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		h.calls.Flush()
 		_ = reportsTpl.Execute(w, map[string]any{"Logs": listLogs(h.calls.dir)})
 	}))
 	mux.HandleFunc("/admin/dziennik", requireAdmin(store, func(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +52,7 @@ func reportRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			http.NotFound(w, r)
 			return
 		}
+		h.calls.Flush()
 		h.calls.mu.Lock() // spójny odczyt (bez dopisywania w trakcie)
 		b, err := os.ReadFile(filepath.Join(h.calls.dir, name))
 		h.calls.mu.Unlock()

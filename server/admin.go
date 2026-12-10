@@ -229,6 +229,7 @@ func statsHandler(h *Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		from, to := StatsPeriod(r.URL.Query().Get("okres"), time.Now())
 		w.Header().Set("Content-Type", "application/json")
+		h.calls.Flush()
 		_ = json.NewEncoder(w).Encode(ComputeStats(h.calls.dir, from, to))
 	}
 }

@@ -3,12 +3,15 @@
 # Uruchamiany co 10 min przez timer użytkownika (przywolania-aktualizuj.timer).
 # Tylko pobiera z serwera na NAS (stół -> NAS), nie otwiera żadnych portów.
 # Ustawienia: /etc/przywolania/stol.conf
+#
+# Celowo bez "set -e": każdy krok, który może się nie udać, ma własną obsługę z wpisem do logu
+# (journalctl --user -u przywolania-aktualizuj), a np. brak sesji Waydroid to zwykłe wyjście 0.
 set -u
 CONF=/etc/przywolania/stol.conf
 CERT=/etc/przywolania/serwer.crt
 PKG=pl.metler.przywolania
 STAN="${XDG_STATE_HOME:-$HOME/.local/state}/przywolania"
-mkdir -p "$STAN"
+mkdir -p "$STAN" || { echo "przywolania-aktualizuj: nie można utworzyć $STAN"; exit 1; }
 exec 9>"$STAN/blokada"
 flock -n 9 || exit 0
 
@@ -59,7 +62,11 @@ if ! waydroid app install "$tmp/przywolania.apk"; then
 	log "waydroid app install zwrócił błąd"
 	exit 1
 fi
-echo "$nowa" > "$STAN/zainstalowana"
+if ! echo "$nowa" > "$STAN/zainstalowana"; then
+	# bez zapisu numeru wersji instalacja powtarzałaby się co 10 min
+	log "zainstalowano wersję $nowa, ale nie udało się zapisać $STAN/zainstalowana"
+	exit 1
+fi
 log "zainstalowano wersję $nowa"
 # Okno aplikacji zamyka się przy aktualizacji; usługa w tle wraca sama (MY_PACKAGE_REPLACED).
 sleep 5
