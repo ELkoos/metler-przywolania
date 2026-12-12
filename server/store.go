@@ -44,6 +44,8 @@ type Config struct {
 	Printers map[string]string `json:"printers,omitempty"`
 	// LabelNoRotate: nie obracaj etykiety o 180° (domyślnie obracamy – tak drukują drukarki stołów).
 	LabelNoRotate bool `json:"labelNoRotate,omitempty"`
+	// ShiftEnds: godziny końca zmiany "HH:MM" – wylogowanie wszystkich terminali (puste = wyłączone).
+	ShiftEnds []string `json:"shiftEnds,omitempty"`
 }
 
 var (

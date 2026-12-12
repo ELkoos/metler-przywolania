@@ -122,6 +122,15 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 					http.Redirect(w, r, "/admin#pracownicy", http.StatusSeeOther)
 					return
 				}
+			case "shift_end":
+				var ends []string
+				if ends, err = ParseShiftEnds(r.FormValue("ends")); err != nil {
+					break
+				}
+				if err = store.SetShiftEnds(ends); err == nil {
+					http.Redirect(w, r, "/admin#pracownicy", http.StatusSeeOther)
+					return
+				}
 			case "reasons":
 				var call, req []string
 				if call, err = ParseReasons(r.FormValue("call")); err != nil {
@@ -175,6 +184,7 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			"Tablets":       h.Tablets(),
 			"DeviceKey":     store.Config.DeviceKey,
 			"BreakAlertMin": store.BreakAlertMin(),
+			"ShiftEnds":     strings.Join(store.ShiftEnds(), ", "),
 			"CallReasons":   strings.Join(callR, "\n"),
 			"HasToken":      store.BaseToken() != "",
 			"Printers":      PrintersText(store.Printers()),

@@ -68,6 +68,8 @@ type Session struct {
 	BreakAt time.Time
 	// BreakAlerted: zapisano w dzienniku, że przerwa przekroczyła próg alertu
 	BreakAlerted bool
+	// ShiftEnd: minęła godzina końca zmiany ("HH:MM"), wylogowanie po zakończeniu wezwania
+	ShiftEnd string
 }
 
 var (
@@ -87,11 +89,15 @@ type Hub struct {
 	// prośby ze stołów do brygadzistów (jedna na stół), klucz: nazwa stołu
 	requests map[string]*Request
 	labels   *Labels
+	// shiftChecked: ostatnie sprawdzenie godzin końca zmiany (shift.go)
+	shiftChecked time.Time
+	// now: zegar pętli co 5 s (w testach podmieniany pod h.mu)
+	now func() time.Time
 }
 
 func NewHub(store *Store, calls *CallLog) *Hub {
 	h := &Hub{store: store, clients: map[*Client]bool{}, sessions: map[string]*Session{}, calls: calls, alerts: map[string]alertInfo{},
-		tableCalls: map[string]*TableCall{}, requests: map[string]*Request{}}
+		tableCalls: map[string]*TableCall{}, requests: map[string]*Request{}, now: time.Now}
 	h.labels = NewLabels(store, calls)
 	go h.ticker()
 	return h
@@ -107,7 +113,7 @@ func (h *Hub) ticker() {
 	t := time.NewTicker(5 * time.Second)
 	for range t.C {
 		h.mu.Lock()
-		changed := h.expireLocked(time.Now())
+		changed := h.expireLocked(h.now())
 		if changed {
 			h.broadcastStateLocked()
 		}
@@ -117,6 +123,9 @@ func (h *Hub) ticker() {
 
 func (h *Hub) expireLocked(now time.Time) bool {
 	changed := h.expireMessagesLocked(now)
+	if h.shiftLogoutLocked(now) {
+		changed = true
+	}
 	for id, s := range h.sessions {
 		if s.Client == nil && !s.DisconnectAt.IsZero() && now.Sub(s.DisconnectAt) > offlineGrace {
 			h.endBreakLocked(id, s, " (auto_wylogowanie)")
