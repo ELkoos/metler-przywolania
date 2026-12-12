@@ -66,6 +66,20 @@
 <p class="hint" style="margin:8px 0 0">Przerwę włącza i kończy tylko pracownik na terminalu. Alert jest tylko w panelach WWW (bez alarmu na terminalach brygadzistów). Domyślnie wyłączony.</p>
 </div>
 
+<h2>Koniec zmiany</h2>
+<div class="box">
+<form method="post" action="/admin#pracownicy">
+<input type="hidden" name="action" value="shift_end">
+<p style="margin:0 0 6px">Wyloguj wszystkie terminale o godzinach:</p>
+<label style="display:inline-block;width:150px">poniedziałek–piątek</label>
+<input name="ends" value="{{.ShiftEnds}}" placeholder="np. 15:00, 23:00" style="width:200px"><br>
+<label style="display:inline-block;width:150px;margin-top:6px">sobota i niedziela</label>
+<input name="weekend" value="{{.ShiftWeekend}}" placeholder="np. 14:00" style="width:200px">
+<button class="main">Zapisz</button>
+</form>
+<p class="hint" style="margin:8px 0 0">Godziny oddzielone przecinkiem, najwyżej 6 w każdym polu. Puste pole = w te dni bez wylogowania. Pracownik z wezwaniem w toku zostaje wylogowany po jego zakończeniu. Przerwa w toku kończy się i trafia do raportu. Na terminalu pojawia się komunikat „Koniec zmiany”, można zalogować się ponownie.</p>
+</div>
+
 <h2>Wiadomości</h2>
 <div class="box">
 <form method="post" action="/admin#pracownicy">
