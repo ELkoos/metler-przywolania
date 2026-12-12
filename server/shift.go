@@ -11,6 +11,7 @@ import (
 )
 
 // Koniec zmiany: o podanych godzinach serwer wylogowuje wszystkie terminale.
+// Osobne godziny od poniedziałku do piątku i w weekend (sobota, niedziela).
 // Pracownik z wezwaniem w toku (niepotwierdzonym albo "idzie") jest wylogowany
 // dopiero, gdy wezwanie się skończy. Ustawienie w /admin, zapis w config.json.
 
@@ -42,19 +43,20 @@ func ParseShiftEnds(text string) ([]string, error) {
 	return out, nil
 }
 
-// ShiftEnds zwraca godziny końca zmiany ("HH:MM"), pusta lista = wyłączone.
-func (s *Store) ShiftEnds() []string {
+// ShiftEnds zwraca godziny końca zmiany ("HH:MM"): pn–pt i weekend. Pusta lista = wyłączone.
+func (s *Store) ShiftEnds() (week, weekend []string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]string(nil), s.Config.ShiftEnds...)
+	return append([]string(nil), s.Config.ShiftEnds...), append([]string(nil), s.Config.ShiftEndsWeekend...)
 }
 
-// SetShiftEnds zapisuje godziny końca zmiany (lista z ParseShiftEnds).
-func (s *Store) SetShiftEnds(ends []string) error {
+// SetShiftEnds zapisuje godziny końca zmiany (listy z ParseShiftEnds): pn–pt i weekend.
+func (s *Store) SetShiftEnds(week, weekend []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cfg := s.Config
-	cfg.ShiftEnds = ends
+	cfg.ShiftEnds = week
+	cfg.ShiftEndsWeekend = weekend
 	if err := writeJSON(filepath.Join(s.dir, "config.json"), cfg); err != nil {
 		return err
 	}
@@ -63,16 +65,22 @@ func (s *Store) SetShiftEnds(ends []string) error {
 }
 
 // shiftCrossed: która godzina końca zmiany wypadła w przedziale (from, to].
-// Sprawdza dzień "to" i dzień wcześniej (przejście przez północ). Pusty wynik = żadna.
-func shiftCrossed(ends []string, from, to time.Time) string {
+// Sprawdza dzień "to" i dzień wcześniej (przejście przez północ); dla każdego dnia
+// bierze listę pn–pt albo weekendową. Pusty wynik = żadna.
+func shiftCrossed(week, weekend []string, from, to time.Time) string {
 	if !from.Before(to) {
 		return ""
 	}
-	for _, e := range ends {
-		h, _ := strconv.Atoi(e[:2])
-		m, _ := strconv.Atoi(e[3:])
-		for _, d := range []int{0, -1} {
-			y, mo, dd := to.AddDate(0, 0, d).Date()
+	for _, d := range []int{0, -1} {
+		day := to.AddDate(0, 0, d)
+		ends := week
+		if wd := day.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			ends = weekend
+		}
+		y, mo, dd := day.Date()
+		for _, e := range ends {
+			h, _ := strconv.Atoi(e[:2])
+			m, _ := strconv.Atoi(e[3:])
 			at := time.Date(y, mo, dd, h, m, 0, 0, to.Location())
 			if at.After(from) && !at.After(to) {
 				return e
@@ -90,7 +98,8 @@ func (h *Hub) shiftLogoutLocked(now time.Time) bool {
 	if last.IsZero() {
 		return false // pierwszy przebieg po starcie: bez wylogowania wstecz
 	}
-	if end := shiftCrossed(h.store.ShiftEnds(), last, now); end != "" {
+	week, weekend := h.store.ShiftEnds()
+	if end := shiftCrossed(week, weekend, last, now); end != "" {
 		for _, s := range h.sessions {
 			s.ShiftEnd = end
 		}

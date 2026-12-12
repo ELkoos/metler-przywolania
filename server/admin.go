@@ -123,11 +123,14 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 					return
 				}
 			case "shift_end":
-				var ends []string
-				if ends, err = ParseShiftEnds(r.FormValue("ends")); err != nil {
+				var week, weekend []string
+				if week, err = ParseShiftEnds(r.FormValue("ends")); err != nil {
 					break
 				}
-				if err = store.SetShiftEnds(ends); err == nil {
+				if weekend, err = ParseShiftEnds(r.FormValue("weekend")); err != nil {
+					break
+				}
+				if err = store.SetShiftEnds(week, weekend); err == nil {
 					http.Redirect(w, r, "/admin#pracownicy", http.StatusSeeOther)
 					return
 				}
@@ -178,13 +181,15 @@ func adminRoutes(mux *http.ServeMux, h *Hub, store *Store) {
 			}
 		}
 		callR, reqR := store.Reasons()
+		week, weekend := store.ShiftEnds()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = adminTpl.Execute(w, map[string]any{
 			"Workers":       store.Workers(),
 			"Tablets":       h.Tablets(),
 			"DeviceKey":     store.Config.DeviceKey,
 			"BreakAlertMin": store.BreakAlertMin(),
-			"ShiftEnds":     strings.Join(store.ShiftEnds(), ", "),
+			"ShiftEnds":     strings.Join(week, ", "),
+			"ShiftWeekend":  strings.Join(weekend, ", "),
 			"CallReasons":   strings.Join(callR, "\n"),
 			"HasToken":      store.BaseToken() != "",
 			"Printers":      PrintersText(store.Printers()),

@@ -30,22 +30,36 @@ func TestParseShiftEnds(t *testing.T) {
 func TestShiftCrossed(t *testing.T) {
 	loc := time.Local
 	at := func(h, m, s int) time.Time { return time.Date(2026, 12, 14, h, m, s, 0, loc) }
-	ends := []string{"15:00", "23:00"}
-	if e := shiftCrossed(ends, at(14, 59, 58), at(15, 0, 3)); e != "15:00" {
+	ends := []string{"15:00", "23:00"} // 14.12.2026 = poniedziałek
+	if e := shiftCrossed(ends, nil, at(14, 59, 58), at(15, 0, 3)); e != "15:00" {
 		t.Fatalf("15:00: %q", e)
 	}
-	if e := shiftCrossed(ends, at(15, 0, 0), at(15, 0, 5)); e != "" {
+	if e := shiftCrossed(ends, nil, at(15, 0, 0), at(15, 0, 5)); e != "" {
 		t.Fatalf("drugi raz o 15:00: %q", e)
 	}
-	if e := shiftCrossed(ends, at(16, 0, 0), at(16, 0, 5)); e != "" {
+	if e := shiftCrossed(ends, nil, at(16, 0, 0), at(16, 0, 5)); e != "" {
 		t.Fatalf("bez godziny: %q", e)
 	}
-	// przez północ
-	if e := shiftCrossed([]string{"23:59"}, time.Date(2026, 12, 13, 23, 58, 58, 0, loc), at(0, 0, 3)); e != "23:59" {
+	// przez północ: 13.12 = niedziela (lista weekendowa), 14.12 = poniedziałek
+	if e := shiftCrossed(nil, []string{"23:59"}, time.Date(2026, 12, 13, 23, 58, 58, 0, loc), at(0, 0, 3)); e != "23:59" {
 		t.Fatalf("północ: %q", e)
 	}
-	if e := shiftCrossed([]string{"00:00"}, time.Date(2026, 12, 13, 23, 59, 58, 0, loc), at(0, 0, 3)); e != "00:00" {
+	if e := shiftCrossed([]string{"23:59"}, nil, time.Date(2026, 12, 13, 23, 58, 58, 0, loc), at(0, 0, 3)); e != "" {
+		t.Fatalf("niedziela wg listy pn–pt: %q", e)
+	}
+	if e := shiftCrossed([]string{"00:00"}, nil, time.Date(2026, 12, 13, 23, 59, 58, 0, loc), at(0, 0, 3)); e != "00:00" {
 		t.Fatalf("00:00: %q", e)
+	}
+	// weekend osobno: sobota 12.12 o 14:00 tylko z listy weekendowej
+	sat := func(h, m, s int) time.Time { return time.Date(2026, 12, 12, h, m, s, 0, loc) }
+	if e := shiftCrossed([]string{"14:00"}, nil, sat(13, 59, 58), sat(14, 0, 3)); e != "" {
+		t.Fatalf("sobota wg pn–pt: %q", e)
+	}
+	if e := shiftCrossed([]string{"15:00"}, []string{"14:00"}, sat(13, 59, 58), sat(14, 0, 3)); e != "14:00" {
+		t.Fatalf("sobota weekend: %q", e)
+	}
+	if e := shiftCrossed([]string{"15:00"}, []string{"14:00"}, at(13, 59, 58), at(14, 0, 3)); e != "" {
+		t.Fatalf("poniedziałek wg weekendu: %q", e)
 	}
 }
 
@@ -56,7 +70,7 @@ func TestShiftLogout(t *testing.T) {
 	}
 	_ = store.Upsert("", "Anna Nowak", "", false)
 	_ = store.Upsert("", "Jan Kowalski", "", false)
-	if err := store.SetShiftEnds([]string{"15:00"}); err != nil {
+	if err := store.SetShiftEnds([]string{"15:00"}, []string{"15:00"}); err != nil {
 		t.Fatal(err)
 	}
 	hub := NewHub(store, NewCallLog(store.dir))
@@ -146,8 +160,8 @@ func TestShiftAdminForm(t *testing.T) {
 	adminRoutes(mux, hub, store)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
-	post := func(ends string) (int, string) {
-		form := url.Values{"action": {"shift_end"}, "ends": {ends}}
+	post := func(ends string, weekend ...string) (int, string) {
+		form := url.Values{"action": {"shift_end"}, "ends": {ends}, "weekend": weekend}
 		req, _ := http.NewRequest("POST", srv.URL+"/admin", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.SetBasicAuth("x", store.Config.AdminPassword)
@@ -162,18 +176,22 @@ func TestShiftAdminForm(t *testing.T) {
 		_, _ = io.Copy(b, resp.Body)
 		return resp.StatusCode, b.String()
 	}
-	if code, _ := post("23:00, 15:00"); code != http.StatusSeeOther || strings.Join(store.ShiftEnds(), ",") != "15:00,23:00" {
-		t.Fatalf("zapis: %d %v", code, store.ShiftEnds())
+	both := func(s *Store) string {
+		w, we := s.ShiftEnds()
+		return strings.Join(w, ",") + "|" + strings.Join(we, ",")
 	}
-	if code, body := post("25:00"); code != 200 || !strings.Contains(body, "Zła godzina końca zmiany") || len(store.ShiftEnds()) != 2 {
-		t.Fatalf("błędna godzina: %d %v", code, store.ShiftEnds())
+	if code, _ := post("23:00, 15:00", "14:00"); code != http.StatusSeeOther || both(store) != "15:00,23:00|14:00" {
+		t.Fatalf("zapis: %d %v", code, both(store))
+	}
+	if code, body := post("15:00", "25:00"); code != 200 || !strings.Contains(body, "Zła godzina końca zmiany") || both(store) != "15:00,23:00|14:00" {
+		t.Fatalf("błędna godzina: %d %v", code, both(store))
 	}
 	// po ponownym otwarciu konfiguracji wartości zostają
 	s2, _, err := OpenStore(store.dir)
-	if err != nil || strings.Join(s2.ShiftEnds(), ",") != "15:00,23:00" {
-		t.Fatalf("po odczycie: %v %v", s2.ShiftEnds(), err)
+	if err != nil || both(s2) != "15:00,23:00|14:00" {
+		t.Fatalf("po odczycie: %v %v", both(s2), err)
 	}
-	if code, _ := post(""); code != http.StatusSeeOther || len(store.ShiftEnds()) != 0 {
-		t.Fatalf("wyłączenie: %d %v", code, store.ShiftEnds())
+	if code, body := post("", ""); code != http.StatusSeeOther || both(store) != "|" {
+		t.Fatalf("wyłączenie: %d %v %s", code, both(store), body)
 	}
 }
